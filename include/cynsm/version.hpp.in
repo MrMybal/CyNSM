@@ -1,0 +1,20 @@
+// Copyright (c) 2026 CyNSM Contributors
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <cstdint>
+
+#define CYNSM_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define CYNSM_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define CYNSM_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define CYNSM_VERSION_STRING "@PROJECT_VERSION@"
+
+namespace cynsm {
+
+inline constexpr uint32_t kVersionMajor = @PROJECT_VERSION_MAJOR@u;
+inline constexpr uint32_t kVersionMinor = @PROJECT_VERSION_MINOR@u;
+inline constexpr uint32_t kVersionPatch = @PROJECT_VERSION_PATCH@u;
+inline constexpr const char* kVersionString = "@PROJECT_VERSION@";
+
+} // namespace cynsm

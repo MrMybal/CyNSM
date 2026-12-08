@@ -1,0 +1,45 @@
+// Copyright (c) 2026 CyNSM Contributors
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "cynsm/core/config.hpp"
+
+#include <cstdint>
+
+namespace cynsm {
+
+struct ShadowProjection {
+    float u = 0.0f;           // Shadow map U in [0, 1] (within cascade atlas rect)
+    float v = 0.0f;           // Shadow map V in [0, 1]
+    float localU = 0.0f;      // Local cascade U in [0, 1]
+    float localV = 0.0f;      // Local cascade V in [0, 1]
+    float receiverDepth = 0.0f;// Linearized depth in [0, 1] along cascade depthRange
+    float texelWorldSize = 0.02f;
+    float depthRange = 50.0f;
+    float lightAngularRadius = 0.035f;
+    uint32_t cascadeIndex = 0u;
+    bool inside = false;
+};
+
+struct CascadeSelection {
+    uint32_t primaryIndex = 0u;
+    uint32_t secondaryIndex = 0u;
+    float blendFactor = 0.0f; // 0 = 100% primary, >0 blends smoothly into secondary
+};
+
+// Linearizes a clip-space z in [0, 1] for a perspective light frustum [zNear, zFar] -> [0, 1].
+[[nodiscard]] float linearizeLightDepth(float clipZ, float zNear, float zFar, LightType type) noexcept;
+
+// Projects a world-space point into cascade `cascadeIdx` of `light`.
+[[nodiscard]] ShadowProjection projectToCascade(const LightDesc& light,
+                                                uint32_t cascadeIdx,
+                                                const Vec3& worldPos) noexcept;
+
+// Selects the primary CSM cascade (and optional smooth blend into primary + 1) from linear view depth.
+[[nodiscard]] CascadeSelection selectCascade(const LightDesc& light, float linearViewDepth) noexcept;
+
+// Computes unit direction from surface `worldPos` toward the light.
+[[nodiscard]] Vec3 computeDirectionToLight(const LightDesc& light, const Vec3& worldPos) noexcept;
+
+} // namespace cynsm

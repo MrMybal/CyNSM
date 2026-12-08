@@ -1,0 +1,91 @@
+name: CyNSM CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-headless:
+    name: CPU Headless (${{ matrix.os }}, ${{ matrix.preset }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, windows-2022 ]
+        preset: [ cpu-release, cpu-debug ]
+    steps:
+      - name: Checkout CyNSM
+        uses: actions/checkout@v4
+        with:
+          path: CyNSM
+
+      - name: Checkout CyNNL 0.4.0
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/CyNNL
+          path: CyNNL
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure (CPU-only, zero Vulkan)
+        working-directory: CyNSM
+        run: cmake --preset ${{ matrix.preset }} -DCYNNL_DIR=../CyNNL -DCYNSM_WARNINGS_AS_ERRORS=ON
+
+      - name: Build cynsm_core, cynsm_train, cynsm-train, cynsm-tests-cpu
+        working-directory: CyNSM
+        run: cmake --build --preset ${{ matrix.preset }} --parallel
+
+      - name: Run cynsm-tests-cpu
+        working-directory: CyNSM
+        run: ctest --preset ${{ matrix.preset }}
+
+  vulkan-lavapipe:
+    name: Vulkan + Slang (Lavapipe + Validation)
+    runs-on: ubuntu-24.04
+    env:
+      CYNNL_VK_VALIDATION: '1'
+    steps:
+      - name: Checkout CyNSM
+        uses: actions/checkout@v4
+        with:
+          path: CyNSM
+
+      - name: Checkout CyNNL 0.4.0
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/CyNNL
+          path: CyNNL
+
+      - name: Install Vulkan Loader, Mesa Lavapipe & Validation Layers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build mesa-vulkan-drivers libvulkan-dev vulkan-tools vulkan-validationlayers
+
+      - name: Select Lavapipe ICD
+        run: |
+          lavapipe_icd="$(dpkg -L mesa-vulkan-drivers | awk '/\/lvp_icd(\.[^/]*)?\.json$/ { print; exit }')"
+          test -n "$lavapipe_icd"
+          echo "VK_DRIVER_FILES=$lavapipe_icd" >> "$GITHUB_ENV"
+
+      - name: Configure Vulkan + Slang
+        working-directory: CyNSM
+        run: cmake --preset vk-release -DCYNNL_DIR=../CyNNL -DCYNSM_WARNINGS_AS_ERRORS=ON
+
+      - name: Build all Vulkan targets
+        working-directory: CyNSM
+        run: cmake --build --preset vk-release --parallel
+
+      - name: Run CPU + Vulkan tests
+        working-directory: CyNSM
+        run: ctest --preset vk-release
