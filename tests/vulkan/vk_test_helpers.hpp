@@ -8,7 +8,11 @@
 #include "cynnl/vk/buffer.hpp"
 #include "cynnl/vk/headless_host.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <limits>
+#include <span>
 #include <vector>
 
 namespace cynsm::vk_test {
@@ -164,6 +168,73 @@ inline Result<GpuFrameResources> uploadRenderedFrame(const cynnl::vk::HeadlessHo
     g.outShadowImg = std::move(rOut.value());
 
     return g;
+}
+
+// Inputs of recordEvaluate for a frame uploaded by uploadRenderedFrame, written to g.outShadowImg.
+inline cynsm::vk::VkEvaluateInputs evaluateInputs(const GpuFrameResources& g) {
+    cynsm::vk::VkEvaluateInputs in{};
+    in.width = g.width;
+    in.height = g.height;
+    in.shadowMapWidth = g.smWidth;
+    in.shadowMapHeight = g.smHeight;
+    in.worldPosDepthView = g.posDepthImg.fullView();
+    in.worldNormalView = g.normalImg.fullView();
+    in.pyramidArrayView = g.pyramidArray.fullView();
+    in.outputShadowView = g.outShadowImg.fullView();
+    return in;
+}
+
+inline Status buildPyramid(const cynnl::vk::HeadlessHost& host,
+                           cynsm::vk::VkNsmSession& sess,
+                           const GpuFrameResources& g) {
+    Status st = Status::success();
+    auto submitted = host.submitAndWait([&](VkCommandBuffer cmd) {
+        st = sess.recordBuildPyramid(cmd, g.shadowMapArray.fullView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                     g.pyramidArray, g.cascadeCount);
+    });
+    return submitted.ok() ? st : submitted;
+}
+
+// Evaluates one frame with the light the session holds and reads the visibility back.
+inline Result<std::vector<float>> evaluateFrame(const cynnl::vk::HeadlessHost& host,
+                                                cynsm::vk::VkNsmSession& sess,
+                                                const GpuFrameResources& g,
+                                                cynsm::Backend backend,
+                                                cynsm::vk::VkInferMode mode = cynsm::vk::VkInferMode::Auto) {
+    auto in = evaluateInputs(g);
+    in.overrideBackend = &backend;
+    in.overrideInferMode = &mode;
+    Status st = Status::success();
+    auto submitted = host.submitAndWait([&](VkCommandBuffer cmd) {
+        g.outShadowImg.recordTransition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        st = sess.recordEvaluate(cmd, in);
+    });
+    if (!submitted.ok()) return submitted;
+    if (!st.ok()) return st;
+    return downloadImageR32F(host, g.outShadowImg, VK_IMAGE_LAYOUT_GENERAL);
+}
+
+struct ImageDiff {
+    double mae = 0.0;
+    float maxAbs = 0.0f;
+};
+
+// Infinite difference when the sizes differ or a value is not finite.
+inline ImageDiff compareImages(std::span<const float> a, std::span<const float> b) {
+    ImageDiff d{};
+    if (a.size() != b.size() || a.empty()) {
+        return {std::numeric_limits<double>::infinity(), std::numeric_limits<float>::infinity()};
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        const float e = std::abs(a[i] - b[i]);
+        if (!std::isfinite(e)) {
+            return {std::numeric_limits<double>::infinity(), std::numeric_limits<float>::infinity()};
+        }
+        d.mae += e;
+        d.maxAbs = std::max(d.maxAbs, e);
+    }
+    d.mae /= static_cast<double>(a.size());
+    return d;
 }
 
 } // namespace cynsm::vk_test

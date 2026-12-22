@@ -50,9 +50,14 @@ struct PushConstants {
 [[vk::push_constant]] PushConstants pc;
 
 #if defined(CYNSM_COOPVEC)
+// Hidden width of the network, fixed at pipeline creation so that the driver keeps one evaluator and
+// reserves no registers for the wider ones. 0 = read it from gEvalDesc (no specialization).
+// VkNsmSession only runs this kernel for the widths evaluated below (kCoopVecWidths).
+[vk::constant_id(0)] const uint kSpecHiddenWidth = 0u;
+
 // Fast fixed-input (32 -> HidN -> ... -> 16) CoopVec evaluation built directly on CyNNL 0.4.0's
 // cynnlCoopVecLayer + CynnlInlineEvalDesc + CynnlInlineBuffers / CynnlInlineAddresses.
-// Avoids instantiating unused 48..128 input/output combinations, shrinking SPIR-V by ~150x!
+// Avoids instantiating unused input/output combinations, shrinking SPIR-V by ~150x!
 void cynsmEvalCoopVecWidth<int HidN, TLayers : ICynnlArray<CynnlCoopLayerMeta>, TBytes : ICynnlCoopVecBytes>(
     CynnlInlineEvalDesc desc,
     uint networkId,
@@ -86,6 +91,27 @@ void cynsmEvalCoopVecWidth<int HidN, TLayers : ICynnlArray<CynnlCoopLayerMeta>, 
     outVis[1] = float(y[1]);
     outVis[2] = float(y[2]);
     outVis[3] = float(y[3]);
+}
+
+void cynsmEvalCoopVec<TLayers : ICynnlArray<CynnlCoopLayerMeta>, TBytes : ICynnlCoopVecBytes>(
+    CynnlInlineEvalDesc desc,
+    uint networkId,
+    TLayers gCoopLayers,
+    TBytes gCoopWeights,
+    TBytes gCoopBiases,
+    float feat[32],
+    out float outVis[4])
+{
+    uint width = (kSpecHiddenWidth != 0u) ? kSpecHiddenWidth : desc.hiddenWidth;
+    if (width == 16u) {
+        cynsmEvalCoopVecWidth<16>(desc, networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
+    } else if (width == 32u) {
+        cynsmEvalCoopVecWidth<32>(desc, networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
+    } else if (width == 64u) {
+        cynsmEvalCoopVecWidth<64>(desc, networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
+    } else {
+        cynsmEvalCoopVecWidth<128>(desc, networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
+    }
 }
 #endif
 
@@ -144,21 +170,11 @@ void main(uint3 tid : SV_DispatchThreadID) {
 #if defined(CYNSM_COOPVEC)
 #if defined(CYNSM_INLINE_BDA)
     CynnlInlineAddresses net = gNetAddrs[0];
-    if (desc.hiddenWidth == 16u) {
-        cynsmEvalCoopVecWidth<16>(desc, pc.networkId,
-            CynnlArrayAt<CynnlCoopLayerMeta>(net.coopLayers),
-            CynnlBytesAt(net.coopWeights), CynnlBytesAt(net.coopBiases), feat, outVis);
-    } else {
-        cynsmEvalCoopVecWidth<32>(desc, pc.networkId,
-            CynnlArrayAt<CynnlCoopLayerMeta>(net.coopLayers),
-            CynnlBytesAt(net.coopWeights), CynnlBytesAt(net.coopBiases), feat, outVis);
-    }
+    cynsmEvalCoopVec(desc, pc.networkId,
+        CynnlArrayAt<CynnlCoopLayerMeta>(net.coopLayers),
+        CynnlBytesAt(net.coopWeights), CynnlBytesAt(net.coopBiases), feat, outVis);
 #else
-    if (desc.hiddenWidth == 16u) {
-        cynsmEvalCoopVecWidth<16>(desc, pc.networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
-    } else {
-        cynsmEvalCoopVecWidth<32>(desc, pc.networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
-    }
+    cynsmEvalCoopVec(desc, pc.networkId, gCoopLayers, gCoopWeights, gCoopBiases, feat, outVis);
 #endif
 #else
     float inVec[CYNNL_MAX_HIDDEN];

@@ -7,6 +7,7 @@ add_executable(cynsm-tests-vulkan
     main.cpp
     test_vk_parity.cpp
     test_vk_quality_train.cpp
+    test_vk_session.cpp
 )
 target_link_libraries(cynsm-tests-vulkan
     PRIVATE
@@ -18,6 +19,7 @@ target_link_libraries(cynsm-tests-vulkan
 target_compile_definitions(cynsm-tests-vulkan
     PRIVATE
         CYNSM_SPIRV_DIR="${_cynsm_spv_dir}"
+        CYNSM_TEST_PIPELINE_CACHE="${CMAKE_CURRENT_BINARY_DIR}/test_pipelines.bin"
 )
 cynsm_configure_target(cynsm-tests-vulkan)
 add_test(NAME cynsm-tests-vulkan COMMAND cynsm-tests-vulkan)

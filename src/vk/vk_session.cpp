@@ -30,7 +30,8 @@ Result<cynnl::vk::ComputeKernel> makeKernel(
     uint32_t storageBufs,
     uint32_t sampledImgs,
     uint32_t storageImgs,
-    uint32_t pushBytes) {
+    uint32_t pushBytes,
+    std::span<const uint32_t> specialization = {}) {
     const auto spv = resolveProgram(src, name);
     if (spv.empty()) {
         return Status::error(StatusCode::Unsupported,
@@ -44,12 +45,17 @@ Result<cynnl::vk::ComputeKernel> makeKernel(
     kd.storageImageCount = storageImgs;
     kd.pushConstantBytes = pushBytes;
     kd.allowPushDescriptors = true;
+    kd.specializationConstants = specialization;
     return cynnl::vk::ComputeKernel::create(ctx, kd);
 }
 
 uint32_t divUp(uint32_t a, uint32_t b) noexcept {
     return (a + b - 1u) / b;
 }
+
+// Hidden widths cynsmEvalCoopVec (nsm_eval_inline.slang) evaluates. CyNNL may accept others one day:
+// a network of another width then keeps the FP16 path instead of being read with wrong dimensions.
+constexpr std::array<uint32_t, 4> kCoopVecWidths{16u, 32u, 64u, 128u};
 
 } // namespace
 
@@ -493,16 +499,18 @@ Result<VkNsmSession> VkNsmSession::create(const cynnl::vk::VkContext& ctx,
 
     // Optional CoopVec inline kernels (only when device + topology support CoopVec and mode requests it)
     impl->coopVecReady = compat.coopVec.supported &&
-                         (impl->network.activeInferBackend() == cynnl::ExecutionBackend::GpuCoopVec);
+                         (impl->network.activeInferBackend() == cynnl::ExecutionBackend::GpuCoopVec) &&
+                         std::ranges::find(kCoopVecWidths, cfg.hiddenWidth) != kCoopVecWidths.end();
+    const std::array<uint32_t, 1> widthSpec{cfg.hiddenWidth};
     if (impl->coopVecReady) {
         if (info.inferMode == VkInferMode::Auto || info.inferMode == VkInferMode::InlineCoopVec) {
-            if (auto k = makeKernel(ctx, ssrc, "nsm_eval_inline_coopvec", 11u, 3u, 1u, 24u); k.ok()) {
+            if (auto k = makeKernel(ctx, ssrc, "nsm_eval_inline_coopvec", 11u, 3u, 1u, 24u, widthSpec); k.ok()) {
                 impl->kInlineCoopVec = std::move(k.value());
             }
         }
         if (impl->bdaEnabled &&
             (info.inferMode == VkInferMode::Auto || info.inferMode == VkInferMode::InlineBdaCoopVec)) {
-            if (auto k = makeKernel(ctx, ssrc, "nsm_eval_inline_bda_coopvec", 4u, 3u, 1u, 24u); k.ok()) {
+            if (auto k = makeKernel(ctx, ssrc, "nsm_eval_inline_bda_coopvec", 4u, 3u, 1u, 24u, widthSpec); k.ok()) {
                 impl->kInlineBdaCoopVec = std::move(k.value());
             }
         }
