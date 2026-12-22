@@ -202,3 +202,62 @@ TEST_CASE("B2: a frame in flight keeps the light it was recorded with") {
     }
     CHECK(host->validationErrorCount() == 0u);
 }
+
+
+TEST_CASE("O1: the buffers of the batch path exist only when it runs") {
+    auto host = makeHost();
+    const auto frame = renderSmallFrame();
+    auto gpu = cynsm::vk_test::uploadRenderedFrame(*host, frame);
+    REQUIRE(gpu.ok());
+
+    constexpr uint64_t kPixels = 1920ull * 1080ull;
+    constexpr uint64_t kBatchBytes = kPixels * (cynsm::kFeatureDim + 2u + 1u) * sizeof(float);
+    auto allocated = [&] { return host->ctx().deviceMemoryStats().allocatedBytes; };
+
+    cynsm::NsmConfig cfg{};
+    cfg.preset = cynsm::Preset::Tiny;
+    cfg.seed = 77ull;
+    auto cpu = cynsm::CpuNsmSession::create(cfg);
+    REQUIRE(cpu.ok());
+    const auto ref = evaluateOnCpu(cpu.value(), frame, Backend::Neural);
+
+    cynsm::vk::VkNsmSessionCreateInfo sci{};
+    sci.config = cfg;
+    sci.maxWidth = 1920u;
+    sci.maxHeight = 1080u;
+    sci.inferMode = VkInferMode::InlineFp16;
+
+    uint64_t before = allocated();
+    {
+        auto made = VkNsmSession::create(host->ctx(), sci);
+        REQUIRE(made.ok());
+        auto& sess = made.value();
+        const uint64_t inlineBytes = allocated() - before;
+        MESSAGE("1080p inline session: ", inlineBytes / 1024u, " KiB");
+        CHECK(inlineBytes < 8ull * 1024u * 1024u);
+
+        // A host may still ask this session for the batch path: its buffers are made then, once.
+        CHECK(sess.supportsInferMode(VkInferMode::BatchFp16));
+        REQUIRE(sess.uploadFromCpu(host->queue(), host->commandPool(), cpu.value().network(),
+                                   cpu.value().normalization()).ok());
+        REQUIRE(cynsm::vk_test::buildPyramid(*host, sess, gpu.value()).ok());
+        const auto inlineOut = evaluateWith(*host, sess, gpu.value(), frame.light, Backend::Neural, VkInferMode::InlineFp16);
+        CHECK(allocated() - before == inlineBytes);
+        const auto batchOut = evaluateWith(*host, sess, gpu.value(), frame.light, Backend::Neural, VkInferMode::BatchFp16);
+        const uint64_t batchBytes = allocated() - before;
+        CHECK(batchBytes >= inlineBytes + kBatchBytes);
+        (void)evaluateWith(*host, sess, gpu.value(), frame.light, Backend::Neural, VkInferMode::BatchFp16);
+        CHECK(allocated() - before == batchBytes);
+        CHECK(compareImages(inlineOut, ref).maxAbs < 2e-2f);
+        CHECK(compareImages(batchOut, ref).maxAbs < 2e-2f);
+    }
+    CHECK(allocated() == before);
+
+    // A session made for the batch path has them from the start: running out of memory is a create error.
+    sci.inferMode = VkInferMode::BatchFp16;
+    auto batch = VkNsmSession::create(host->ctx(), sci);
+    REQUIRE(batch.ok());
+    CHECK(batch.value().resolvedInferMode() == VkInferMode::BatchFp16);
+    CHECK(allocated() - before >= kBatchBytes);
+    CHECK(host->validationErrorCount() == 0u);
+}

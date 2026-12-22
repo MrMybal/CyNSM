@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace cynsm::vk {
@@ -304,7 +305,8 @@ struct VkNsmSession::Impl {
     cynnl::vk::GpuBuffer bdaAddrsMasterBuf;
     cynnl::vk::GpuBuffer bdaAddrsEmaBuf;
 
-    // Batch fallback / CoopMat scratch buffers
+    // Buffers between the passes of the batch path (140 bytes per pixel: 277 MiB at 1080p), see
+    // ensureBatchBuffers
     cynnl::vk::GpuBuffer batchFeaturesBuf;
     cynnl::vk::GpuBuffer batchAuxBuf;
     cynnl::vk::GpuBuffer batchNetOutBuf;
@@ -351,6 +353,23 @@ struct VkNsmSession::Impl {
             lightWritten = true;
         }
         return lightBuf.slice(offset, sizeof(LightDesc));
+    }
+
+    // Makes the batch buffers, for maxWidth x maxHeight, unless they exist.
+    Status ensureBatchBuffers() {
+        const uint64_t maxPixels = uint64_t(maxWidth) * maxHeight;
+        const std::array<std::pair<cynnl::vk::GpuBuffer*, uint32_t>, 3> buffers{{
+            {&batchFeaturesBuf, kFeatureDim}, {&batchAuxBuf, 2u}, {&batchNetOutBuf, network.outputDim()}}};
+        for (const auto& [buffer, floatsPerPixel] : buffers) {
+            if (buffer->valid()) continue;
+            auto made = cynnl::vk::GpuBuffer::create(
+                ctx, maxPixels * floatsPerPixel * sizeof(float),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (!made.ok()) return made.status();
+            *buffer = std::move(made.value());
+        }
+        return Status::success();
     }
 
     bool supports(VkInferMode mode) const noexcept {
@@ -470,30 +489,6 @@ Result<VkNsmSession> VkNsmSession::create(const cynnl::vk::VkContext& ctx,
         if (auto st = impl->refreshInlineMetadata(); !st.ok()) return st;
     }
 
-    // Batch scratch buffers (allocated only if needed; small enough for 1440p)
-    const VkBufferUsageFlags devStorage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    const VkMemoryPropertyFlags devMem = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    const uint32_t outDim = impl->network.outputDim();
-
-    if (auto r = cynnl::vk::GpuBuffer::create(ctx, uint64_t(maxPixels) * kFeatureDim * sizeof(float), devStorage, devMem);
-        r.ok()) {
-        impl->batchFeaturesBuf = std::move(r.value());
-    } else {
-        return r.status();
-    }
-    if (auto r = cynnl::vk::GpuBuffer::create(ctx, uint64_t(maxPixels) * 2u * sizeof(float), devStorage, devMem);
-        r.ok()) {
-        impl->batchAuxBuf = std::move(r.value());
-    } else {
-        return r.status();
-    }
-    if (auto r = cynnl::vk::GpuBuffer::create(ctx, uint64_t(maxPixels) * outDim * sizeof(float), devStorage, devMem);
-        r.ok()) {
-        impl->batchNetOutBuf = std::move(r.value());
-    } else {
-        return r.status();
-    }
-
     // Compile / create compute pipelines (required + optional hardware-accelerated paths)
     const IShaderBinarySource* ssrc = info.shaderSource;
     auto reqPipe = [&](std::string_view name, uint32_t bufs, uint32_t sImgs, uint32_t stImgs, uint32_t pcBytes,
@@ -558,6 +553,9 @@ Result<VkNsmSession> VkNsmSession::create(const cynnl::vk::VkContext& ctx,
         impl->resolvedMode = VkInferMode::BatchCoopMat;
     } else {
         impl->resolvedMode = VkInferMode::InlineFp16;
+    }
+    if (impl->resolvedMode == VkInferMode::BatchCoopMat || impl->resolvedMode == VkInferMode::BatchFp16) {
+        if (auto st = impl->ensureBatchBuffers(); !st.ok()) return st;
     }
 
     VkNsmSession sess{};
@@ -815,6 +813,7 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
     }
 
     // Batch path (GpuCoopMat / GpuFp16 via VkNetwork::recordInfer)
+    if (auto st = impl_->ensureBatchBuffers(); !st.ok()) return st;
     const uint32_t nPix = in.width * in.height;
     const uint32_t outDim = impl_->network.outputDim();
     {

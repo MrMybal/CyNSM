@@ -190,6 +190,8 @@ public:
                               uint32_t cascadeCount);
 
     // Records shadow reconstruction (Neural inline/batch or Analytical PCSS/PCF16/HardSM).
+    // The buffers of the batch modes (about 140 bytes per pixel of maxWidth x maxHeight) are made by create()
+    // when the session resolves to one of them, else here, by the first call that asks for one.
     Status recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs& inputs);
 
     // Records optional motion-vector temporal stabilization pass.
