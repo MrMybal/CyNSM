@@ -21,8 +21,7 @@ struct PushConstants {
 };
 [[vk::push_constant]] PushConstants pc;
 
-float evalCascade(CynsmLightDesc light, uint cIdx, float3 worldPos, float ndotl, uint px, uint py) {
-    CynsmShadowProjection p = cynsmProjectToCascade(light, cIdx, worldPos);
+float evalCascade(CynsmShadowProjection p, float ndotl, uint px, uint py) {
     if (pc.backendMode == CYNSM_BACKEND_HARD_SM) {
         return cynsmEvalHardSm(p, gPyramid, pc.smBaseW, pc.smBaseH, ndotl);
     }
@@ -54,11 +53,10 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    CynsmCascadeSelection sel = cynsmSelectCascade(light, linDepth);
-    float v = evalCascade(light, sel.primaryIndex, worldPos, ndotl, tid.x, tid.y);
-    if (sel.blendFactor > 1e-4 && sel.secondaryIndex != sel.primaryIndex) {
-        float v2 = evalCascade(light, sel.secondaryIndex, worldPos, ndotl, tid.x, tid.y);
-        v = lerp(v, v2, sel.blendFactor);
+    CynsmCascadeLookup cascades = cynsmProjectToCascades(light, linDepth, worldPos);
+    float v = evalCascade(cascades.primary, ndotl, tid.x, tid.y);
+    if (cascades.blendFactor > 0.0) {
+        v = lerp(v, evalCascade(cascades.secondary, ndotl, tid.x, tid.y), cascades.blendFactor);
     }
     gShadowOut[tid.xy] = clamp(v, 0.0, 1.0);
 }

@@ -104,8 +104,8 @@ Status CpuNsmSession::extractFrameFeatures(const GBufferView& gbuf,
             const Vec3 toLight = computeDirectionToLight(light, pos);
             const float ndotl = std::max(dot(norm, toLight), 0.0f);
 
-            const CascadeSelection sel = selectCascade(light, linDepth);
-            const ShadowProjection p0 = projectToCascade(light, sel.primaryIndex, pos);
+            const CascadeLookup cascades = projectToCascades(light, linDepth, pos);
+            const ShadowProjection& p0 = cascades.primary;
             if (!p0.inside) {
                 std::fill(featSpan.begin(), featSpan.end(), 0.0f);
                 outValidMask[idx] = 0u;
@@ -113,16 +113,14 @@ Status CpuNsmSession::extractFrameFeatures(const GBufferView& gbuf,
                 continue;
             }
 
-            extractShadowFeatures(p0, cascadePyramids[sel.primaryIndex], ndotl, linDepth * toMeters, featSpan);
-            if (sel.blendFactor > 1e-4f && sel.secondaryIndex != sel.primaryIndex) {
-                const ShadowProjection p1 = projectToCascade(light, sel.secondaryIndex, pos);
-                if (p1.inside) {
-                    std::array<float, kFeatureDim> f1{};
-                    extractShadowFeatures(p1, cascadePyramids[sel.secondaryIndex], ndotl, linDepth * toMeters, f1);
-                    const float b = sel.blendFactor;
-                    for (uint32_t k = 0u; k < kFeatureDim; ++k) {
-                        featSpan[k] = featSpan[k] * (1.0f - b) + f1[k] * b;
-                    }
+            extractShadowFeatures(p0, cascadePyramids[p0.cascadeIndex], ndotl, linDepth * toMeters, featSpan);
+            if (cascades.blendFactor > 0.0f) {
+                const ShadowProjection& p1 = cascades.secondary;
+                std::array<float, kFeatureDim> f1{};
+                extractShadowFeatures(p1, cascadePyramids[p1.cascadeIndex], ndotl, linDepth * toMeters, f1);
+                const float b = cascades.blendFactor;
+                for (uint32_t k = 0u; k < kFeatureDim; ++k) {
+                    featSpan[k] = featSpan[k] * (1.0f - b) + f1[k] * b;
                 }
             }
 
@@ -262,7 +260,8 @@ Status CpuNsmSession::evaluate(const GBufferView& gbuf,
         }
 
         for (size_t i = 0; i < nPix; ++i) {
-            if (validMask[i] == 0u) {
+            // As on the GPU: the sky is lit, then what faces away from the light is dark, in a cascade or not
+            if (!(gbuf.linearDepth[i] > 0.0f && std::isfinite(gbuf.linearDepth[i]))) {
                 rawShadow[i] = 1.0f;
                 continue;
             }
@@ -270,6 +269,10 @@ Status CpuNsmSession::evaluate(const GBufferView& gbuf,
             const Vec3 toLight = computeDirectionToLight(light, gbuf.worldPos[i]);
             if (dot(norm, toLight) <= 0.0f) {
                 rawShadow[i] = 0.0f;
+                continue;
+            }
+            if (validMask[i] == 0u) {
+                rawShadow[i] = 1.0f;
                 continue;
             }
             if (config_.outputMode == OutputMode::DirectVisibility) {
@@ -298,24 +301,23 @@ Status CpuNsmSession::evaluate(const GBufferView& gbuf,
                         continue;
                     }
 
-                    auto evalOne = [&](uint32_t cIdx) noexcept -> float {
-                        const ShadowProjection p = projectToCascade(light, cIdx, pos);
+                    auto evalOne = [&](const ShadowProjection& p) noexcept -> float {
+                        const CpuShadowPyramid& pyramid = cascadePyramids[p.cascadeIndex];
                         switch (activeBackend) {
                         case Backend::HardShadowMap:
-                            return evaluateHardShadowMap(p, cascadePyramids[cIdx], ndotl);
+                            return evaluateHardShadowMap(p, pyramid, ndotl);
                         case Backend::Pcf16:
-                            return evaluatePcf16(p, cascadePyramids[cIdx], ndotl, x, y);
+                            return evaluatePcf16(p, pyramid, ndotl, x, y);
                         case Backend::AnalyticalPcss:
                         default:
-                            return evaluateAnalyticalPcss(p, cascadePyramids[cIdx], ndotl, x, y);
+                            return evaluateAnalyticalPcss(p, pyramid, ndotl, x, y);
                         }
                     };
 
-                    const CascadeSelection sel = selectCascade(light, linDepth);
-                    float v = evalOne(sel.primaryIndex);
-                    if (sel.blendFactor > 1e-4f && sel.secondaryIndex != sel.primaryIndex) {
-                        const float v2 = evalOne(sel.secondaryIndex);
-                        v = v * (1.0f - sel.blendFactor) + v2 * sel.blendFactor;
+                    const CascadeLookup cascades = projectToCascades(light, linDepth, pos);
+                    float v = evalOne(cascades.primary);
+                    if (cascades.blendFactor > 0.0f) {
+                        v = v * (1.0f - cascades.blendFactor) + evalOne(cascades.secondary) * cascades.blendFactor;
                     }
                     rawShadow[idx] = v;
                 }

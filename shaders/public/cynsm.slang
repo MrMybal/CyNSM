@@ -93,6 +93,13 @@ public struct CynsmCascadeSelection {
     public float blendFactor;
 };
 
+// The cascades a pixel reads (cynsm::CascadeLookup).
+public struct CynsmCascadeLookup {
+    public CynsmShadowProjection primary;   // inside == false: no cascade covers the pixel
+    public CynsmShadowProjection secondary; // meaningful when blendFactor > 0
+    public float blendFactor;               // part of the secondary in the result
+};
+
 public float4 cynsmMulMat4Point(float m[16], float3 p) {
     return float4(
         m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3],
@@ -210,6 +217,25 @@ public CynsmCascadeSelection cynsmSelectCascade(CynsmLightDesc light, float line
         }
     }
     return sel;
+}
+
+// Projects a pixel into the cascades it reads: the one cynsmSelectCascade() picks or, when the pixel is out
+// of its map, the first of the next ones that covers it; and the one it blends into, if it covers the pixel.
+public CynsmCascadeLookup cynsmProjectToCascades(CynsmLightDesc light, float linearViewDepth, float3 worldPos) {
+    CynsmCascadeSelection sel = cynsmSelectCascade(light, linearViewDepth);
+    CynsmCascadeLookup r;
+    r.primary = cynsmProjectToCascade(light, sel.primaryIndex, worldPos);
+    r.secondary = r.primary;
+    r.blendFactor = 0.0;
+    if (!r.primary.inside) {
+        for (uint c = sel.primaryIndex + 1u; c < light.cascadeCount && !r.primary.inside; ++c) {
+            r.primary = cynsmProjectToCascade(light, c, worldPos);
+        }
+    } else if (sel.blendFactor > 1e-4 && sel.secondaryIndex != sel.primaryIndex) {
+        r.secondary = cynsmProjectToCascade(light, sel.secondaryIndex, worldPos);
+        if (r.secondary.inside) r.blendFactor = sel.blendFactor;
+    }
+    return r;
 }
 
 public float cynsmSmoothstep01(float edge0, float edge1, float x) {

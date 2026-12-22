@@ -34,6 +34,13 @@ struct CascadeSelection {
 // Factor from the host's units to meters.
 [[nodiscard]] inline float metersPerUnit(const LightDesc& light) noexcept { return 1.0f / light.unitsPerMeter; }
 
+// The cascades a pixel reads.
+struct CascadeLookup {
+    ShadowProjection primary{};   // inside == false: no cascade covers the pixel
+    ShadowProjection secondary{}; // Meaningful when blendFactor > 0
+    float blendFactor = 0.0f;     // Part of the secondary in the result
+};
+
 // Linearizes a clip-space z in [0, 1] for a perspective light frustum [zNear, zFar] -> [0, 1].
 [[nodiscard]] float linearizeLightDepth(float clipZ, float zNear, float zFar, LightType type) noexcept;
 
@@ -44,6 +51,12 @@ struct CascadeSelection {
 
 // Selects the primary CSM cascade (and optional smooth blend into primary + 1) from linear view depth.
 [[nodiscard]] CascadeSelection selectCascade(const LightDesc& light, float linearViewDepth) noexcept;
+
+// Projects a pixel into the cascades it reads: the one selectCascade() picks or, when the pixel is out of
+// its map, the first of the next ones that covers it; and the one it blends into, if it covers the pixel.
+[[nodiscard]] CascadeLookup projectToCascades(const LightDesc& light,
+                                              float linearViewDepth,
+                                              const Vec3& worldPos) noexcept;
 
 // Computes unit direction from surface `worldPos` toward the light.
 [[nodiscard]] Vec3 computeDirectionToLight(const LightDesc& light, const Vec3& worldPos) noexcept;

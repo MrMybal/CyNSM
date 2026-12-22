@@ -107,4 +107,21 @@ CascadeSelection selectCascade(const LightDesc& light, float linearViewDepth) no
     return sel;
 }
 
+CascadeLookup projectToCascades(const LightDesc& light, float linearViewDepth, const Vec3& worldPos) noexcept {
+    const CascadeSelection sel = selectCascade(light, linearViewDepth);
+    CascadeLookup r{};
+    r.primary = projectToCascade(light, sel.primaryIndex, worldPos);
+    if (!r.primary.inside) {
+        for (uint32_t c = sel.primaryIndex + 1u; c < light.cascadeCount && !r.primary.inside; ++c) {
+            r.primary = projectToCascade(light, c, worldPos);
+        }
+        return r;
+    }
+    if (sel.blendFactor > 1e-4f && sel.secondaryIndex != sel.primaryIndex) {
+        r.secondary = projectToCascade(light, sel.secondaryIndex, worldPos);
+        if (r.secondary.inside) r.blendFactor = sel.blendFactor;
+    }
+    return r;
+}
+
 } // namespace cynsm

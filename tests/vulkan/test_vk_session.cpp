@@ -470,3 +470,33 @@ TEST_CASE("B5: the GPU builds the pyramid of the CPU, odd sizes included") {
     }
     CHECK(host->validationErrorCount() == 0u);
 }
+
+TEST_CASE("B6: on the GPU a pixel out of its cascade gets the shadows of the next one") {
+    auto host = makeHost();
+    for (uint32_t tight : {0u, 1u}) {
+        const cynsm::test::TightCascade t(tight);
+        const auto out = evaluateEveryPath(*host, t.frame);
+        const auto expected = evaluateEveryPath(*host, t.other);
+        for (size_t p = 0; p < std::size(kPaths); ++p) {
+            CAPTURE(tight);
+            CAPTURE(std::string(cynsm::backendName(kPaths[p].backend)));
+            CAPTURE(std::string(cynsm::vk::vkInferModeName(kPaths[p].mode)));
+            uint32_t wrong = 0u;
+            for (size_t i = 0; i < out[p].size(); ++i) wrong += t.outOfTight[i] != 0u && out[p][i] != expected[p][i];
+            CHECK(wrong == 0u);
+        }
+    }
+
+    const auto past = cynsm::test::renderPastLastCascade();
+    const auto out = evaluateEveryPath(*host, past);
+    for (size_t p = 0; p < std::size(kPaths); ++p) {
+        CAPTURE(std::string(cynsm::backendName(kPaths[p].backend)));
+        uint32_t wrong = 0u;
+        for (size_t i = 0; i < out[p].size(); ++i) {
+            if (std::abs(past.worldPos[i].x) <= 0.5f && std::abs(past.worldPos[i].y) <= 0.5f) continue;
+            wrong += out[p][i] != (((i / past.width) % 2u == 1u) ? 0.0f : 1.0f);
+        }
+        CHECK(wrong == 0u);
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}

@@ -139,26 +139,19 @@ void main(uint3 tid : SV_DispatchThreadID) {
         return;
     }
 
-    CynsmCascadeSelection sel = cynsmSelectCascade(light, linDepth);
-    CynsmShadowProjection p0 = cynsmProjectToCascade(light, sel.primaryIndex, worldPos);
-    if (!p0.inside) {
+    CynsmCascadeLookup cascades = cynsmProjectToCascades(light, linDepth, worldPos);
+    if (!cascades.primary.inside) {
         gShadowOut[tid.xy] = 1.0;
         return;
     }
 
     float feat[32];
-    cynsmExtractFeatures(p0, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth * cynsmMetersPerUnit(light), feat);
+    cynsmExtractFeatures(cascades.primary, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth * cynsmMetersPerUnit(light), feat);
 
-    if (sel.blendFactor > 1e-4 && sel.secondaryIndex != sel.primaryIndex) {
-        CynsmShadowProjection p1 = cynsmProjectToCascade(light, sel.secondaryIndex, worldPos);
-        if (p1.inside) {
-            float feat1[32];
-            cynsmExtractFeatures(p1, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth * cynsmMetersPerUnit(light), feat1);
-            float b = sel.blendFactor;
-            for (uint k = 0u; k < 32u; ++k) {
-                feat[k] = lerp(feat[k], feat1[k], b);
-            }
-        }
+    if (cascades.blendFactor > 0.0) {
+        float feat1[32];
+        cynsmExtractFeatures(cascades.secondary, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth * cynsmMetersPerUnit(light), feat1);
+        for (uint k = 0u; k < 32u; ++k) feat[k] = lerp(feat[k], feat1[k], cascades.blendFactor);
     }
 
     float adaptiveVis = feat[30];

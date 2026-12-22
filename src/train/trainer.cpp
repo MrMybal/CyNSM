@@ -272,13 +272,17 @@ Result<TrainResult> trainModel(
                     (void)net.tryInfer(valFeats, rawOut, static_cast<uint32_t>(valPred.size()),
                                        cfg.enableEma, cynnl::CpuPrecisionMode::Fp32, 0u);
                     for (size_t i = 0; i < valPred.size(); ++i) {
-                        if (valMask[i] == 0u) {
+                        if (!(validationFrame->linearDepth[i] > 0.0f)) {
                             valPred[i] = 1.0f;
                             continue;
                         }
                         const Vec3 toL = computeDirectionToLight(validationFrame->light, validationFrame->worldPos[i]);
                         if (dot(normalize(validationFrame->worldNormal[i]), toL) <= 0.0f) {
                             valPred[i] = 0.0f;
+                            continue;
+                        }
+                        if (valMask[i] == 0u) {
+                            valPred[i] = 1.0f;
                             continue;
                         }
                         valPred[i] = (cfg.outputMode == OutputMode::DirectVisibility)

@@ -199,3 +199,34 @@ TEST_CASE("B5: a blocker is seen at every pyramid level, whatever the size of th
         CHECK(wrongMean == 0u);
     }
 }
+
+TEST_CASE("B6: a pixel out of its cascade gets the shadows of the next one") {
+    const auto sess = makeSession();
+    for (uint32_t tight : {0u, 1u}) {
+        const cynsm::test::TightCascade t(tight);
+        for (Backend b : kBackends) {
+            CAPTURE(tight);
+            CAPTURE(std::string(cynsm::backendName(b)));
+            const auto out = evaluate(sess, t.frame, b);
+            const auto expected = evaluate(sess, t.other, b);
+            uint32_t wrong = 0u;
+            for (size_t i = 0; i < out.size(); ++i) wrong += t.outOfTight[i] != 0u && out[i] != expected[i];
+            CHECK(wrong == 0u);
+        }
+    }
+}
+
+TEST_CASE("B6: past the last cascade a pixel is lit, unless it faces away from the light") {
+    const auto sess = makeSession();
+    const auto frame = cynsm::test::renderPastLastCascade();
+    for (Backend b : kBackends) {
+        CAPTURE(std::string(cynsm::backendName(b)));
+        const auto out = evaluate(sess, frame, b);
+        uint32_t wrong = 0u;
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (std::abs(frame.worldPos[i].x) <= 0.5f && std::abs(frame.worldPos[i].y) <= 0.5f) continue;
+            wrong += out[i] != (((i / frame.width) % 2u == 1u) ? 0.0f : 1.0f);
+        }
+        CHECK(wrong == 0u);
+    }
+}

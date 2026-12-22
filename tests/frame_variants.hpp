@@ -7,6 +7,7 @@
 
 #include "cynsm/core/test_scene.hpp"
 
+#include <cmath>
 #include <vector>
 
 namespace cynsm::test {
@@ -67,6 +68,42 @@ inline RenderedFrame renderWholeMap(uint32_t shadowMapRes = 128u) {
             f.linearDepth.push_back(5.0f);
             f.motionVectors.push_back({});
         }
+    }
+    return f;
+}
+
+// renderWholeMap() with two cascades of which `tight` covers only the middle of the pixels it is chosen
+// for: the first one before its split, or the second one in the blend band. The pixels out of it must get
+// the shadows of the other cascade, which `other` has alone.
+struct TightCascade {
+    RenderedFrame frame;
+    RenderedFrame other;
+    std::vector<uint8_t> outOfTight;
+
+    explicit TightCascade(uint32_t tight) : frame(renderWholeMap()) {
+        LightDesc& light = frame.light;
+        light.cascadeCount = 2u;
+        light.cascadeBlendFraction = 0.2f;
+        light.cascades[1] = light.cascades[0];
+        light.cascades[0].splitFar = light.cascades[1].splitNear = 10.0f;
+        light.cascades[tight].worldToLightClip.m[0] = light.cascades[tight].worldToLightClip.m[5] = 2.0f;
+        light.cascades[tight].texelWorldSize *= 0.5f;
+        for (auto& d : frame.linearDepth) d = (tight == 0u) ? 5.0f : 9.5f;
+        frame.shadowMaps.push_back(frame.shadowMaps[0]);
+        frame.pyramids.push_back(frame.pyramids[0]);
+        other = frame;
+        other.light.cascadeCount = 1u;
+        other.light.cascades[0] = light.cascades[1u - tight];
+        for (const Vec3& p : frame.worldPos) outOfTight.push_back(std::abs(p.x) > 0.5f || std::abs(p.y) > 0.5f);
+    }
+};
+
+// One cascade that covers only the middle of the pixels. Every other row faces away from the light.
+inline RenderedFrame renderPastLastCascade() {
+    RenderedFrame f = renderWholeMap();
+    f.light.cascades[0].worldToLightClip.m[0] = f.light.cascades[0].worldToLightClip.m[5] = 2.0f;
+    for (size_t i = 0; i < f.worldNormal.size(); ++i) {
+        if ((i / f.width) % 2u == 1u) f.worldNormal[i] = -f.worldNormal[i];
     }
     return f;
 }
