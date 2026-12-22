@@ -49,6 +49,75 @@ std::vector<float> evaluateOnCpu(const cynsm::CpuNsmSession& sess, const cynsm::
     return out;
 }
 
+// Session of the small test network (Tiny), with its weights.
+VkNsmSession makeNeuralSession(const cynnl::vk::HeadlessHost& host, const cynsm::RenderedFrame& f, VkInferMode mode) {
+    cynsm::NsmConfig cfg{};
+    cfg.preset = cynsm::Preset::Tiny;
+    cfg.seed = 77ull;
+    auto cpu = cynsm::CpuNsmSession::create(cfg);
+    REQUIRE(cpu.ok());
+    cynsm::vk::VkNsmSessionCreateInfo sci{};
+    sci.config = cfg;
+    sci.maxWidth = f.width;
+    sci.maxHeight = f.height;
+    sci.inferMode = mode;
+    auto sess = VkNsmSession::create(host.ctx(), sci);
+    REQUIRE(sess.ok());
+    REQUIRE(sess.value().uploadFromCpu(host.queue(), host.commandPool(), cpu.value().network(),
+                                       cpu.value().normalization()).ok());
+    return std::move(sess.value());
+}
+
+std::vector<float> evaluateWith(const cynnl::vk::HeadlessHost& host, VkNsmSession& sess,
+                                const cynsm::vk_test::GpuFrameResources& g, const cynsm::LightDesc& light,
+                                Backend backend, VkInferMode mode = VkInferMode::Auto) {
+    REQUIRE(sess.updateLightDesc(light).ok());
+    auto out = evaluateFrame(host, sess, g, backend, mode);
+    REQUIRE(out.ok());
+    return std::move(out.value());
+}
+
+struct RecordedPass {
+    int frameSlot = -1;                      // >= 0: beginFrame(frameSlot) first
+    const cynsm::LightDesc* light = nullptr; // null: the light given before stays
+};
+
+// Records every pass, each into its own image, before the GPU starts the first one.
+std::vector<std::vector<float>> recordTogether(const cynnl::vk::HeadlessHost& host, VkNsmSession& sess,
+                                               const cynsm::vk_test::GpuFrameResources& g, Backend backend,
+                                               VkInferMode mode, const std::vector<RecordedPass>& passes) {
+    std::vector<cynsm::vk::VkImageResource> images;
+    for (size_t i = 0; i < passes.size(); ++i) {
+        auto img = cynsm::vk::VkImageResource::create(host.ctx(), g.width, g.height, VK_FORMAT_R32_SFLOAT,
+                                                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        REQUIRE(img.ok());
+        images.push_back(std::move(img.value()));
+    }
+    cynsm::Status st = cynsm::Status::success();
+    REQUIRE(host.submitAndWait([&](VkCommandBuffer cmd) {
+        for (size_t i = 0; i < passes.size() && st.ok(); ++i) {
+            if (passes[i].frameSlot >= 0) sess.beginFrame(static_cast<uint32_t>(passes[i].frameSlot));
+            if (passes[i].light != nullptr) st = sess.updateLightDesc(*passes[i].light);
+            if (!st.ok()) return;
+            images[i].recordTransition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            auto in = cynsm::vk_test::evaluateInputs(g);
+            in.outputShadowView = images[i].fullView();
+            in.overrideBackend = &backend;
+            in.overrideInferMode = &mode;
+            st = sess.recordEvaluate(cmd, in);
+            host.ctx().barrierComputeToCompute(cmd); // the batch passes share their buffers
+        }
+    }).ok());
+    REQUIRE(st.ok());
+    std::vector<std::vector<float>> out;
+    for (const auto& img : images) {
+        auto dl = cynsm::vk_test::downloadImageR32F(host, img, VK_IMAGE_LAYOUT_GENERAL);
+        REQUIRE(dl.ok());
+        out.push_back(std::move(dl.value()));
+    }
+    return out;
+}
+
 } // namespace
 
 TEST_CASE("B1: CoopVec evaluates networks of every width it accepts") {
@@ -97,6 +166,39 @@ TEST_CASE("B1: CoopVec evaluates networks of every width it accepts") {
             CHECK(d.mae < 3e-3);
             CHECK(d.maxAbs < 3e-2f);
         }
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}
+
+TEST_CASE("B2: a frame in flight keeps the light it was recorded with") {
+    auto host = makeHost();
+    const auto frame = renderSmallFrame();
+    auto gpu = cynsm::vk_test::uploadRenderedFrame(*host, frame);
+    REQUIRE(gpu.ok());
+    auto sess = makeNeuralSession(*host, frame, VkInferMode::InlineFp16);
+    REQUIRE(cynsm::vk_test::buildPyramid(*host, sess, gpu.value()).ok());
+
+    const cynsm::LightDesc sun = frame.light;
+    cynsm::LightDesc below = sun; // lights the scene from under the floor
+    below.directionToLight = -sun.directionToLight;
+
+    struct Path { Backend backend; VkInferMode mode; };
+    for (const Path& p : {Path{Backend::HardShadowMap, VkInferMode::Auto}, Path{Backend::Neural, VkInferMode::InlineFp16},
+                          Path{Backend::Neural, VkInferMode::BatchFp16}}) {
+        CAPTURE(std::string(cynsm::backendName(p.backend)));
+        CAPTURE(std::string(cynsm::vk::vkInferModeName(p.mode)));
+        sess.beginFrame(0u);
+        const auto refSun = evaluateWith(*host, sess, gpu.value(), sun, p.backend, p.mode);
+        const auto refBelow = evaluateWith(*host, sess, gpu.value(), below, p.backend, p.mode);
+        REQUIRE(compareImages(refSun, refBelow).mae > 0.1);
+
+        // Three frames recorded before the GPU starts the first one. The last one gives no light: the
+        // host only calls updateLightDesc when the light changes.
+        const auto out = recordTogether(*host, sess, gpu.value(), p.backend, p.mode, {
+            {0u, &sun}, {1u, &below}, {2u, nullptr}});
+        CHECK(compareImages(out[0], refSun).maxAbs == 0.0f);
+        CHECK(compareImages(out[1], refBelow).maxAbs == 0.0f);
+        CHECK(compareImages(out[2], refBelow).maxAbs == 0.0f);
     }
     CHECK(host->validationErrorCount() == 0u);
 }

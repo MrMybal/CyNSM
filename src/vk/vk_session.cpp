@@ -288,6 +288,15 @@ struct VkNsmSession::Impl {
     cynnl::vk::VkNetwork network;
     cynnl::vk::DescriptorArena arena;
 
+    // The light as the host last gave it, and one region of lightBuf per frame slot. recordEvaluate
+    // copies the light into the region of the current slot, which no frame in flight reads.
+    static constexpr VkDeviceSize kLightStride = 512u; // aligned for every device (the limit is <= 256)
+    static_assert(sizeof(LightDesc) <= kLightStride, "a region holds one LightDesc");
+    LightDesc light{};
+    bool hasLight = false;
+    bool lightWritten = false; // the region of the current slot holds `light`
+    uint32_t lightSlot = 0u;
+    uint32_t lightSlots = 1u;
     cynnl::vk::GpuBuffer lightBuf;
     cynnl::vk::GpuBuffer normBuf;
     cynnl::vk::InlineEvalDescBuffer evalDescMaster;
@@ -329,6 +338,19 @@ struct VkNsmSession::Impl {
             }
         }
         return Status::success();
+    }
+
+    // Region the pass being recorded reads its light from.
+    Result<cynnl::vk::BufferSlice> recordLight() {
+        if (!hasLight) {
+            return Status::error(StatusCode::InvalidArgument, "recordEvaluate: no light, call updateLightDesc first");
+        }
+        const VkDeviceSize offset = kLightStride * lightSlot;
+        if (!lightWritten) {
+            if (auto st = lightBuf.uploadHost(&light, sizeof(LightDesc), offset); !st.ok()) return st;
+            lightWritten = true;
+        }
+        return lightBuf.slice(offset, sizeof(LightDesc));
     }
 
     bool supports(VkInferMode mode) const noexcept {
@@ -419,7 +441,8 @@ Result<VkNsmSession> VkNsmSession::create(const cynnl::vk::VkContext& ctx,
     const VkMemoryPropertyFlags hostMem = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkBufferUsageFlags storageHostUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
-    auto lbRes = cynnl::vk::GpuBuffer::create(ctx, sizeof(LightDesc), storageHostUsage, hostMem);
+    impl->lightSlots = ad.frameSlots;
+    auto lbRes = cynnl::vk::GpuBuffer::create(ctx, Impl::kLightStride * impl->lightSlots, storageHostUsage, hostMem);
     if (!lbRes.ok()) return lbRes.status();
     impl->lightBuf = std::move(lbRes.value());
 
@@ -546,6 +569,8 @@ void VkNsmSession::beginFrame(uint32_t frameSlot) noexcept {
     if (!impl_) return;
     impl_->arena.beginFrame(frameSlot);
     impl_->network.beginFrame(frameSlot);
+    impl_->lightSlot = frameSlot % impl_->lightSlots;
+    impl_->lightWritten = false;
 }
 
 Status VkNsmSession::uploadFromCpu(VkQueue queue, VkCommandPool cmdPool,
@@ -598,7 +623,10 @@ Status VkNsmSession::recordUploadFromCpu(VkCommandBuffer cmd,
 Status VkNsmSession::updateLightDesc(const LightDesc& light) {
     if (!impl_) return Status::error(StatusCode::InvalidArgument, "VkNsmSession: uninitialized");
     if (auto st = validateLightDesc(light); !st.ok()) return st;
-    return impl_->lightBuf.uploadHost(&light, sizeof(LightDesc));
+    impl_->light = light;
+    impl_->hasLight = true;
+    impl_->lightWritten = false;
+    return Status::success();
 }
 
 Status VkNsmSession::recordBuildPyramid(VkCommandBuffer cmd,
@@ -680,12 +708,16 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
     const uint32_t gx = divUp(in.width, 8u);
     const uint32_t gy = divUp(in.height, 8u);
 
+    const auto lightRes = impl_->recordLight();
+    if (!lightRes.ok()) return lightRes.status();
+    const cynnl::vk::BufferSlice lightSlice = lightRes.value();
+
     // Analytical fallback path (Hard SM / PCF16 / PCSS)
     if (activeBackend != Backend::Neural) {
         struct AnaPC { uint32_t w, h, smW, smH, mode, pad0; } pc{
             in.width, in.height, in.shadowMapWidth, in.shadowMapHeight,
             static_cast<uint32_t>(activeBackend), 0u};
-        const std::array<cynnl::vk::BufferSlice, 1> bufs{{impl_->lightBuf.slice()}};
+        const std::array<cynnl::vk::BufferSlice, 1> bufs{{lightSlice}};
         const std::array<cynnl::vk::ImageBinding, 4> imgs{{
             {in.worldPosDepthView, in.worldPosDepthLayout},
             {in.worldNormalView, in.worldNormalLayout},
@@ -725,7 +757,7 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
     if (mode == VkInferMode::InlineFp16 || mode == VkInferMode::InlineCoopVec) {
         using B = cynnl::vk::InlineBinding;
         const std::array<cynnl::vk::BufferSlice, 11> bufs{{
-            impl_->lightBuf.slice(),
+            lightSlice,
             impl_->normBuf.slice(),
             evalDescBuf.slice(),
             bindings[B::EncodingSlices],
@@ -748,7 +780,7 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
     if (mode == VkInferMode::InlineBdaFp16 || mode == VkInferMode::InlineBdaCoopVec) {
         const auto& addrBuf = in.useEmaWeights ? impl_->bdaAddrsEmaBuf : impl_->bdaAddrsMasterBuf;
         const std::array<cynnl::vk::BufferSlice, 4> bufs{{
-            impl_->lightBuf.slice(),
+            lightSlice,
             impl_->normBuf.slice(),
             evalDescBuf.slice(),
             addrBuf.slice()
@@ -764,7 +796,7 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
     if (mode == VkInferMode::InlineDp4a) {
         using B = cynnl::vk::InlineBinding;
         const std::array<cynnl::vk::BufferSlice, 10> bufs{{
-            impl_->lightBuf.slice(),
+            lightSlice,
             impl_->normBuf.slice(),
             evalDescBuf.slice(),
             bindings[B::EncodingSlices],
@@ -789,7 +821,7 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
         struct ExtPC { uint32_t w, h, smW, smH; } epc{
             in.width, in.height, in.shadowMapWidth, in.shadowMapHeight};
         const std::array<cynnl::vk::BufferSlice, 4> bufs{{
-            impl_->lightBuf.slice(),
+            lightSlice,
             impl_->normBuf.slice(),
             impl_->batchFeaturesBuf.slice(0u, uint64_t(nPix) * kFeatureDim * sizeof(float)),
             impl_->batchAuxBuf.slice(0u, uint64_t(nPix) * 2u * sizeof(float))
