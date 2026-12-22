@@ -61,13 +61,13 @@ void main(uint3 tid : SV_DispatchThreadID) {
     }
 
     float feat[32];
-    cynsmExtractFeatures(p0, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth, feat);
+    cynsmExtractFeatures(p0, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth * cynsmMetersPerUnit(light), feat);
 
     if (sel.blendFactor > 1e-4 && sel.secondaryIndex != sel.primaryIndex) {
         CynsmShadowProjection p1 = cynsmProjectToCascade(light, sel.secondaryIndex, worldPos);
         if (p1.inside) {
             float feat1[32];
-            cynsmExtractFeatures(p1, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth, feat1);
+            cynsmExtractFeatures(p1, gPyramid, pc.smBaseW, pc.smBaseH, ndotl, linDepth * cynsmMetersPerUnit(light), feat1);
             float b = sel.blendFactor;
             [ForceUnroll]
             for (uint k = 0u; k < 32u; ++k) feat[k] = lerp(feat[k], feat1[k], b);

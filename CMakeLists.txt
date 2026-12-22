@@ -143,6 +143,7 @@ if(CYNSM_BUILD_TESTS)
         tests/cpu/main.cpp
         tests/cpu/test_format_crc.cpp
         tests/cpu/test_projection_csm.cpp
+        tests/cpu/test_light_space.cpp
         tests/cpu/test_loss_grad.cpp
         tests/cpu/test_scene_and_train.cpp
     )

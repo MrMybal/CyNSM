@@ -44,7 +44,7 @@ public struct CynsmCascadeDesc {
     public float uvScaleY;
 };
 
-// Mirrors cynsm::LightDesc (scalar layout)
+// Mirrors cynsm::LightDesc (500 bytes, scalar layout). Distances are in the host's units.
 public struct CynsmLightDesc {
     public uint type;
     public uint cascadeCount;
@@ -59,6 +59,7 @@ public struct CynsmLightDesc {
     public float worldPosZ;
     public float spotOuterCos;
     public CynsmCascadeDesc cascades[4];
+    public float unitsPerMeter; // units of the host's world in one meter (1 = meters)
 };
 
 // Mirrors cynsm::FeatureNormalization (272 bytes)
@@ -71,6 +72,7 @@ public struct CynsmFeatureNorm {
     public uint pad2;
 };
 
+// The features and the filters work in meters: the distances below are converted from the host's units.
 public struct CynsmShadowProjection {
     public float u;
     public float v;
@@ -111,6 +113,11 @@ public float3 cynsmDirectionToLight(CynsmLightDesc light, float3 worldPos) {
     return cynsmSafeNormalize(float3(light.worldPosX, light.worldPosY, light.worldPosZ) - worldPos);
 }
 
+// Factor from the host's units to meters.
+public float cynsmMetersPerUnit(CynsmLightDesc light) {
+    return 1.0 / light.unitsPerMeter;
+}
+
 public float cynsmLinearizeLightDepth(float clipZ, float zNear, float zFar, uint lightType) {
     if (lightType == CYNSM_LIGHT_DIRECTIONAL_CSM) {
         return clipZ;
@@ -125,13 +132,14 @@ public CynsmShadowProjection cynsmProjectToCascade(CynsmLightDesc light, uint ca
     uint idx = min(cascadeIdx, max(light.cascadeCount, 1u) - 1u);
     CynsmCascadeDesc c = light.cascades[idx];
     proj.cascadeIndex = idx;
-    proj.depthRange = c.depthRange;
+    float toMeters = cynsmMetersPerUnit(light);
+    proj.depthRange = c.depthRange * toMeters;
     proj.u = 0.0;
     proj.v = 0.0;
     proj.localU = 0.0;
     proj.localV = 0.0;
     proj.receiverDepth = 0.0;
-    proj.texelWorldSize = c.texelWorldSize;
+    proj.texelWorldSize = c.texelWorldSize * toMeters;
     proj.lightAngularRadius = light.lightAngularRadius;
     proj.inside = false;
 
@@ -155,7 +163,7 @@ public CynsmShadowProjection cynsmProjectToCascade(CynsmLightDesc light, uint ca
         float3 lPos = float3(light.worldPosX, light.worldPosY, light.worldPosZ);
         float dist = max(length(lPos - worldPos), c.zNear);
         float refDist = max(0.5 * (c.zNear + c.zFar), c.zNear);
-        proj.texelWorldSize = c.texelWorldSize * (dist / refDist);
+        proj.texelWorldSize = c.texelWorldSize * toMeters * (dist / refDist);
         proj.lightAngularRadius = atan2(max(light.lightWorldRadius, 0.0), dist);
     }
 
@@ -264,6 +272,7 @@ float cynsmSampleL0SoftVis(Texture2DArray<float4> pyr, uint cascade, uint baseW,
 }
 
 // Extracts the exact 32-float multi-scale Shadow Map feature vector (bit-aligned with CPU features.cpp).
+// linearViewDepth is in meters, like the distances of proj (host units * cynsmMetersPerUnit(light)).
 public void cynsmExtractFeatures(
     CynsmShadowProjection proj,
     Texture2DArray<float4> pyr,

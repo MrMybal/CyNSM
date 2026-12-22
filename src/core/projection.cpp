@@ -31,7 +31,8 @@ ShadowProjection projectToCascade(const LightDesc& light,
     const uint32_t idx = std::min(cascadeIdx, std::max(light.cascadeCount, 1u) - 1u);
     const CascadeDesc& c = light.cascades[idx];
     proj.cascadeIndex = idx;
-    proj.depthRange = c.depthRange;
+    const float toMeters = metersPerUnit(light);
+    proj.depthRange = c.depthRange * toMeters;
 
     const Vec4 clip = c.worldToLightClip.mulPoint(worldPos);
     if (clip.w <= 1e-6f || !std::isfinite(clip.w)) {
@@ -53,10 +54,10 @@ ShadowProjection projectToCascade(const LightDesc& light,
     if (light.type == LightType::SpotPerspective) {
         const float dist = std::max(length(light.worldPosition - worldPos), c.zNear);
         const float refDist = std::max(0.5f * (c.zNear + c.zFar), c.zNear);
-        proj.texelWorldSize = c.texelWorldSize * (dist / refDist);
+        proj.texelWorldSize = c.texelWorldSize * toMeters * (dist / refDist);
         proj.lightAngularRadius = std::atan2(std::max(light.lightWorldRadius, 0.0f), dist);
     } else {
-        proj.texelWorldSize = c.texelWorldSize;
+        proj.texelWorldSize = c.texelWorldSize * toMeters;
         proj.lightAngularRadius = light.lightAngularRadius;
     }
 

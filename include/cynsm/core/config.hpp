@@ -17,7 +17,7 @@ struct CascadeDesc {
     Mat4 worldToLightClip{};     // Maps world pos -> clip (ndc.xy in [-1,1], ndc.z in [0,1])
     float splitNear = 0.1f;      // View-space linear depth start of cascade
     float splitFar = 100.0f;     // View-space linear depth end of cascade
-    float texelWorldSize = 0.02f;// Approximate world meters per shadow map texel (at mid-depth for spot)
+    float texelWorldSize = 0.02f;// Approximate world size of a shadow map texel (at mid-depth for spot)
     float depthRange = 50.0f;    // World depth range (zFar - zNear) of light frustum
     float zNear = 0.1f;          // Light frustum near plane (used to linearize perspective depth)
     float zFar = 50.0f;          // Light frustum far plane
@@ -30,18 +30,21 @@ struct CascadeDesc {
 };
 static_assert(sizeof(CascadeDesc) == 112, "CascadeDesc must match CynsmCascadeDesc (112 bytes)");
 
-// Physical light + CSM / Spot configuration.
+// Physical light + CSM / Spot configuration. Distances are in the host's units, see unitsPerMeter.
 // Matches CynsmLightDesc in shaders/public/cynsm.slang.
 struct LightDesc {
     LightType type = LightType::DirectionalCsm;
     uint32_t cascadeCount = 1u;        // 1..4 for DirectionalCsm, 1 for SpotPerspective
     float lightAngularRadius = 0.035f; // Half-angle in radians (directional) or effective angular radius
-    float lightWorldRadius = 0.25f;    // Physical disk radius in meters (SpotPerspective)
+    float lightWorldRadius = 0.25f;    // Physical disk radius (SpotPerspective)
     Vec3 directionToLight{0.4f, 0.8f, 0.45f}; // Unit vector from surface toward light (Directional)
     float cascadeBlendFraction = 0.12f;// Smooth transition band at cascade boundaries (0..0.35)
     Vec3 worldPosition{0.0f, 10.0f, 0.0f};    // Light world position (SpotPerspective)
     float spotOuterCos = 0.5f;         // Cosine of outer cone half-angle (SpotPerspective)
     std::array<CascadeDesc, kMaxCascades> cascades{};
+    // Units of the host's world in one meter: 1 = meters, 100 = centimeters. Every distance the host
+    // gives is in its own units: this light and its cascades, the positions and depths of the G-buffer.
+    float unitsPerMeter = 1.0f;
 };
 
 // Optional per-feature standardization stored in .cynsm and mirrored to GPU.

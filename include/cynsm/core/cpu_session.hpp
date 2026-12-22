@@ -18,9 +18,9 @@ namespace cynsm {
 struct GBufferView {
     uint32_t width = 0u;
     uint32_t height = 0u;
-    std::span<const Vec3> worldPos;       // width * height
+    std::span<const Vec3> worldPos;       // width * height, in the units of LightDesc
     std::span<const Vec3> worldNormal;    // width * height (unit length)
-    std::span<const float> linearDepth;   // width * height (<= 0 or non-finite => sky/invalid)
+    std::span<const float> linearDepth;   // width * height, same units (<= 0 or non-finite => sky/invalid)
     std::span<const Vec2> motionVectors;  // Optional: pixel delta (prevX - currX, prevY - currY) in UV [0,1]
 };
 
@@ -63,11 +63,13 @@ public:
                                               std::span<float> outAdaptiveVis) const;
 
     // Standalone lightweight temporal stabilization pass (motion vectors + depth/normal rejection).
+    // unitsPerMeter: unit of the depths of `gbuf` and `history`, see LightDesc.
     static void applyTemporalStabilization(const GBufferView& gbuf,
                                            std::span<const float> currentShadow,
                                            const TemporalHistoryView& history,
                                            const TemporalConfig& temporalCfg,
-                                           std::span<float> outStabilized);
+                                           std::span<float> outStabilized,
+                                           float unitsPerMeter = 1.0f);
 
     [[nodiscard]] const NsmConfig& config() const noexcept { return config_; }
     [[nodiscard]] NsmConfig& config() noexcept { return config_; }

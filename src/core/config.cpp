@@ -121,6 +121,9 @@ Status validateLightDesc(const LightDesc& light) {
     if (!(light.cascadeBlendFraction >= 0.0f && light.cascadeBlendFraction <= 0.5f)) {
         return Status::error(StatusCode::InvalidArgument, "LightDesc::cascadeBlendFraction must be in [0, 0.5]");
     }
+    if (!(light.unitsPerMeter > 0.0f && std::isfinite(light.unitsPerMeter))) {
+        return Status::error(StatusCode::InvalidArgument, "LightDesc::unitsPerMeter must be finite and > 0");
+    }
     for (uint32_t i = 0u; i < light.cascadeCount; ++i) {
         const auto& c = light.cascades[i];
         if (c.width == 0u || c.height == 0u) {

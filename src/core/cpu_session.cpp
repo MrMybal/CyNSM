@@ -86,6 +86,7 @@ Status CpuNsmSession::extractFrameFeatures(const GBufferView& gbuf,
         return Status::error(StatusCode::InvalidArgument, "extractFrameFeatures: output spans too small");
     }
 
+    const float toMeters = metersPerUnit(light);
     cynnl::parallelFor(static_cast<uint32_t>(nPix), [&](uint32_t begin, uint32_t end, uint32_t) {
         for (uint32_t idx = begin; idx < end; ++idx) {
             const float linDepth = gbuf.linearDepth[idx];
@@ -112,12 +113,12 @@ Status CpuNsmSession::extractFrameFeatures(const GBufferView& gbuf,
                 continue;
             }
 
-            extractShadowFeatures(p0, cascadePyramids[sel.primaryIndex], ndotl, linDepth, featSpan);
+            extractShadowFeatures(p0, cascadePyramids[sel.primaryIndex], ndotl, linDepth * toMeters, featSpan);
             if (sel.blendFactor > 1e-4f && sel.secondaryIndex != sel.primaryIndex) {
                 const ShadowProjection p1 = projectToCascade(light, sel.secondaryIndex, pos);
                 if (p1.inside) {
                     std::array<float, kFeatureDim> f1{};
-                    extractShadowFeatures(p1, cascadePyramids[sel.secondaryIndex], ndotl, linDepth, f1);
+                    extractShadowFeatures(p1, cascadePyramids[sel.secondaryIndex], ndotl, linDepth * toMeters, f1);
                     const float b = sel.blendFactor;
                     for (uint32_t k = 0u; k < kFeatureDim; ++k) {
                         featSpan[k] = featSpan[k] * (1.0f - b) + f1[k] * b;
@@ -138,7 +139,8 @@ void CpuNsmSession::applyTemporalStabilization(const GBufferView& gbuf,
                                                std::span<const float> currentShadow,
                                                const TemporalHistoryView& history,
                                                const TemporalConfig& temporalCfg,
-                                               std::span<float> outStabilized) {
+                                               std::span<float> outStabilized,
+                                               float unitsPerMeter) {
     const uint32_t w = gbuf.width;
     const uint32_t h = gbuf.height;
     const size_t nPix = static_cast<size_t>(w) * h;
@@ -147,6 +149,7 @@ void CpuNsmSession::applyTemporalStabilization(const GBufferView& gbuf,
         return;
     }
 
+    const float minDepth = 0.1f * unitsPerMeter;
     cynnl::parallelFor(h, [&](uint32_t yBegin, uint32_t yEnd, uint32_t) {
         for (uint32_t y = yBegin; y < yEnd; ++y) {
             for (uint32_t x = 0u; x < w; ++x) {
@@ -185,7 +188,7 @@ void CpuNsmSession::applyTemporalStabilization(const GBufferView& gbuf,
                 const float prevD = history.prevLinearDepth[nIdx];
                 const Vec3 currN = normalize(gbuf.worldNormal[idx]);
                 const Vec3 prevN = normalize(history.prevWorldNormal[nIdx]);
-                const float relDepthDiff = std::abs(currD - prevD) / std::max(currD, 0.1f);
+                const float relDepthDiff = std::abs(currD - prevD) / std::max(currD, minDepth);
                 if (!(prevD > 0.0f) || relDepthDiff > temporalCfg.depthRejectRel ||
                     dot(currN, prevN) < temporalCfg.normalRejectDot) {
                     outStabilized[idx] = currV;
@@ -321,7 +324,7 @@ Status CpuNsmSession::evaluate(const GBufferView& gbuf,
     }
 
     if (history != nullptr && config_.temporal.enabled && history->valid) {
-        applyTemporalStabilization(gbuf, rawShadow, *history, config_.temporal, outVisibility);
+        applyTemporalStabilization(gbuf, rawShadow, *history, config_.temporal, outVisibility, light.unitsPerMeter);
     } else {
         std::copy_n(rawShadow.data(), nPix, outVisibility.data());
     }

@@ -9,14 +9,15 @@
 
 namespace cynsm {
 
+// The features and the filters work in meters: the distances below are converted from the host's units.
 struct ShadowProjection {
     float u = 0.0f;           // Shadow map U in [0, 1] (within cascade atlas rect)
     float v = 0.0f;           // Shadow map V in [0, 1]
     float localU = 0.0f;      // Local cascade U in [0, 1]
     float localV = 0.0f;      // Local cascade V in [0, 1]
     float receiverDepth = 0.0f;// Linearized depth in [0, 1] along cascade depthRange
-    float texelWorldSize = 0.02f;
-    float depthRange = 50.0f;
+    float texelWorldSize = 0.02f; // Meters
+    float depthRange = 50.0f;     // Meters
     float lightAngularRadius = 0.035f;
     uint32_t cascadeIndex = 0u;
     bool inside = false;
@@ -27,6 +28,9 @@ struct CascadeSelection {
     uint32_t secondaryIndex = 0u;
     float blendFactor = 0.0f; // 0 = 100% primary, >0 blends smoothly into secondary
 };
+
+// Factor from the host's units to meters.
+[[nodiscard]] inline float metersPerUnit(const LightDesc& light) noexcept { return 1.0f / light.unitsPerMeter; }
 
 // Linearizes a clip-space z in [0, 1] for a perspective light frustum [zNear, zFar] -> [0, 1].
 [[nodiscard]] float linearizeLightDepth(float clipZ, float zNear, float zFar, LightType type) noexcept;

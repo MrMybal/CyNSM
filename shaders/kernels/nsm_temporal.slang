@@ -22,7 +22,7 @@ struct PushConstants {
     float normalRejectDot;
     float neighborhoodClamp;
     uint enabled;
-    uint pad0;
+    float minDepth; // 0.1 m, in the host's units
 };
 [[vk::push_constant]] PushConstants pc;
 
@@ -56,7 +56,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float prevD = gPrevPosDepth.Load(int3(nx, ny, 0)).w;
     float3 currN = cynsmSafeNormalize(gCurrNormal.Load(int3(px, 0)).xyz);
     float3 prevN = cynsmSafeNormalize(gPrevNormal.Load(int3(nx, ny, 0)).xyz);
-    float relDepthDiff = abs(currD - prevD) / max(currD, 0.1);
+    float relDepthDiff = abs(currD - prevD) / max(currD, pc.minDepth);
     if (!(prevD > 0.0) || relDepthDiff > pc.depthRejectRel || dot(currN, prevN) < pc.normalRejectDot) {
         gOutShadow[tid.xy] = currV;
         return;

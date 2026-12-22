@@ -10,7 +10,7 @@
 
 namespace cynsm::vk {
 
-static_assert(sizeof(LightDesc) == 496, "LightDesc must match CynsmLightDesc (496 bytes, scalar layout)");
+static_assert(sizeof(LightDesc) == 500, "LightDesc must match CynsmLightDesc (500 bytes, scalar layout)");
 
 namespace {
 
@@ -877,10 +877,12 @@ Status VkNsmSession::recordTemporal(VkCommandBuffer cmd, const VkTemporalInputs&
     struct TempPC {
         uint32_t w, h;
         float historyWeight, depthRejectRel, normalRejectDot, neighborhoodClamp;
-        uint32_t enabled, pad0;
+        uint32_t enabled;
+        float minDepth;
     } pc{
         in.width, in.height, tc.historyWeight, tc.depthRejectRel,
-        tc.normalRejectDot, tc.neighborhoodClamp, tc.enabled ? 1u : 0u, 0u
+        tc.normalRejectDot, tc.neighborhoodClamp, tc.enabled ? 1u : 0u,
+        0.1f * impl_->light.unitsPerMeter
     };
     const std::array<cynnl::vk::ImageBinding, 8> imgs{{
         {in.currShadowView, in.sampledLayout},

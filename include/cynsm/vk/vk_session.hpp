@@ -118,7 +118,7 @@ struct VkEvaluateInputs {
     uint32_t height = 0u;
     uint32_t shadowMapWidth = 0u;
     uint32_t shadowMapHeight = 0u;
-    VkImageView worldPosDepthView = VK_NULL_HANDLE;  // RGBA32F (xyz=worldPos, w=linearDepth)
+    VkImageView worldPosDepthView = VK_NULL_HANDLE;  // RGBA32F (xyz=worldPos, w=linearDepth, in the units of LightDesc)
     VkImageLayout worldPosDepthLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkImageView worldNormalView = VK_NULL_HANDLE;    // RGBA32F/RGBA16F (xyz=worldNormal)
     VkImageLayout worldNormalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -194,7 +194,8 @@ public:
     // when the session resolves to one of them, else here, by the first call that asks for one.
     Status recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs& inputs);
 
-    // Records optional motion-vector temporal stabilization pass.
+    // Records optional motion-vector temporal stabilization pass. The depths are in the units of the
+    // last light given (LightDesc::unitsPerMeter).
     Status recordTemporal(VkCommandBuffer cmd, const VkTemporalInputs& inputs);
 
     // Direct access to CyNNL 0.4.0 VkNetwork (for recordInferImages, inline descriptors, etc.)

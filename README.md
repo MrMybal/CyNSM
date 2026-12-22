@@ -199,6 +199,10 @@ session.recordBuildPyramid(cmd, shadowMapArrayView, VK_IMAGE_LAYOUT_SHADER_READ_
 session.recordEvaluate(cmd, evalInputs);
 ```
 
+### Describing the Light (`LightDesc`, mirrored by `CynsmLightDesc`)
+
+- **Units**: every distance (light, cascades, G-buffer positions and depths) is in the units of the host, `unitsPerMeter` says how many make a meter (`1` by default, `100` for centimeters). The network works in meters, so the shadows are the same in every unit.
+
 ---
 
 ## License

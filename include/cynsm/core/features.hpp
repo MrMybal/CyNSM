@@ -36,6 +36,7 @@ namespace cynsm {
 //   [29]     : penumbraTexelsNorm = clamp(log2(1 + estPenumbraTexels) / 5, 0, 1)
 //   [30]     : adaptivePenumbraVis (deterministic inner+outer ring L0 bilinear PCF at estPenumbraTexels)
 //   [31]     : penumbraRingGradient (innerVis - outerVis in [-1, 1], sharp contact vs wide penumbra cue)
+// `linearViewDepth` is in meters, like the distances of `proj`.
 void extractShadowFeatures(const ShadowProjection& proj,
                            const CpuShadowPyramid& pyramid,
                            float ndotl,

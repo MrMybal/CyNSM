@@ -7,8 +7,11 @@
 
 #include "cynsm/core/cpu_session.hpp"
 #include "cynsm/vk/vk_session.hpp"
+#include "../frame_variants.hpp"
 #include "vk_test_helpers.hpp"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -17,6 +20,7 @@
 namespace {
 
 using cynsm::Backend;
+using cynsm::test::renderSmallFrame;
 using cynsm::vk::VkInferMode;
 using cynsm::vk::VkNsmSession;
 using cynsm::vk_test::compareImages;
@@ -29,18 +33,6 @@ std::unique_ptr<cynnl::vk::HeadlessHost> makeHost() {
     auto res = cynnl::vk::HeadlessHost::create(ho);
     REQUIRE(res.ok());
     return std::move(res.value());
-}
-
-cynsm::RenderedFrame renderSmallFrame(uint32_t shadowMapRes = 256u,
-                                      cynsm::LightType type = cynsm::LightType::DirectionalCsm) {
-    cynsm::SceneRenderOptions ro{};
-    ro.width = 80u;
-    ro.height = 60u;
-    ro.shadowMapRes = shadowMapRes;
-    ro.lightType = type;
-    ro.cascadeCount = (type == cynsm::LightType::DirectionalCsm) ? 2u : 1u;
-    ro.computeGroundTruth = false;
-    return cynsm::ShadowTestScene{}.render(cynsm::ShadowTestScene::heroCamera(), ro);
 }
 
 std::vector<float> evaluateOnCpu(const cynsm::CpuNsmSession& sess, const cynsm::RenderedFrame& f, Backend b) {
@@ -75,6 +67,34 @@ std::vector<float> evaluateWith(const cynnl::vk::HeadlessHost& host, VkNsmSessio
     auto out = evaluateFrame(host, sess, g, backend, mode);
     REQUIRE(out.ok());
     return std::move(out.value());
+}
+
+// Every way the GPU evaluates a frame, except the CoopVec ones: they share nsm_eval_inline.slang.
+struct Path {
+    Backend backend;
+    VkInferMode mode;
+};
+constexpr Path kPaths[] = {
+    {Backend::HardShadowMap, VkInferMode::Auto}, {Backend::Pcf16, VkInferMode::Auto},
+    {Backend::AnalyticalPcss, VkInferMode::Auto}, {Backend::Neural, VkInferMode::InlineFp16},
+    {Backend::Neural, VkInferMode::InlineDp4a}, {Backend::Neural, VkInferMode::BatchFp16}};
+
+// The frame through every path of kPaths; empty for a path the device does not have.
+std::vector<std::vector<float>> evaluateEveryPath(const cynnl::vk::HeadlessHost& host, const cynsm::RenderedFrame& f) {
+    auto gpu = cynsm::vk_test::uploadRenderedFrame(host, f);
+    REQUIRE(gpu.ok());
+    std::vector<std::vector<float>> out;
+    for (VkInferMode made : {VkInferMode::InlineFp16, VkInferMode::InlineDp4a}) {
+        auto sess = makeNeuralSession(host, f, made);
+        REQUIRE(cynsm::vk_test::buildPyramid(host, sess, gpu.value()).ok());
+        for (const Path& p : kPaths) {
+            if ((p.mode == VkInferMode::InlineDp4a) != (made == VkInferMode::InlineDp4a)) continue;
+            out.push_back(sess.supportsInferMode(p.mode) ? evaluateWith(host, sess, gpu.value(), f.light, p.backend, p.mode)
+                                                         : std::vector<float>{});
+        }
+    }
+    std::rotate(out.begin() + 4, out.end() - 1, out.end()); // back in the order of kPaths
+    return out;
 }
 
 struct RecordedPass {
@@ -182,7 +202,6 @@ TEST_CASE("B2: a frame in flight keeps the light it was recorded with") {
     cynsm::LightDesc below = sun; // lights the scene from under the floor
     below.directionToLight = -sun.directionToLight;
 
-    struct Path { Backend backend; VkInferMode mode; };
     for (const Path& p : {Path{Backend::HardShadowMap, VkInferMode::Auto}, Path{Backend::Neural, VkInferMode::InlineFp16},
                           Path{Backend::Neural, VkInferMode::BatchFp16}}) {
         CAPTURE(std::string(cynsm::backendName(p.backend)));
@@ -259,5 +278,86 @@ TEST_CASE("O1: the buffers of the batch path exist only when it runs") {
     REQUIRE(batch.ok());
     CHECK(batch.value().resolvedInferMode() == VkInferMode::BatchFp16);
     CHECK(allocated() - before >= kBatchBytes);
+    CHECK(host->validationErrorCount() == 0u);
+}
+
+TEST_CASE("A1: the GPU gives a host in other units the shadows of a host in meters") {
+    auto host = makeHost();
+    for (auto type : {cynsm::LightType::DirectionalCsm, cynsm::LightType::SpotPerspective}) {
+        const auto meters = renderSmallFrame(256u, type);
+        const auto ref = evaluateEveryPath(*host, meters);
+        for (float unitsPerMeter : {128.0f, 100.0f}) {
+            const auto out = evaluateEveryPath(*host, cynsm::test::inUnits(meters, unitsPerMeter));
+            for (size_t i = 0; i < std::size(kPaths); ++i) {
+                if (ref[i].empty()) continue;
+                CAPTURE(static_cast<uint32_t>(type));
+                CAPTURE(unitsPerMeter);
+                CAPTURE(std::string(cynsm::backendName(kPaths[i].backend)));
+                CAPTURE(std::string(cynsm::vk::vkInferModeName(kPaths[i].mode)));
+                // 128 units per meter scale without rounding: the result is the same to the bit.
+                CHECK(compareImages(out[i], ref[i]).mae <= (unitsPerMeter == 128.0f ? 0.0 : 5e-4));
+            }
+        }
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}
+
+TEST_CASE("A1: the temporal pass on the GPU keeps the same history in every unit") {
+    auto host = makeHost();
+    auto light = renderSmallFrame(64u).light;
+    for (float unitsPerMeter : {1.0f, 100.0f}) {
+        CAPTURE(unitsPerMeter);
+        const cynsm::test::CloseUp c(unitsPerMeter);
+        auto upload = [&](VkFormat format, const std::vector<float>& texels) {
+            auto img = cynsm::vk::VkImageResource::create(host->ctx(), c.kSize, c.kSize, format,
+                                                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+            REQUIRE(img.ok());
+            REQUIRE(cynsm::vk_test::uploadImage2D(*host, img.value(), texels.data(), texels.size() * sizeof(float)).ok());
+            return std::move(img.value());
+        };
+        auto rgba = [&](float x, float y, float z, float w) {
+            std::vector<float> texels;
+            for (size_t i = 0; i < c.depth.size(); ++i) texels.insert(texels.end(), {x, y, z, w});
+            return upload(VK_FORMAT_R32G32B32A32_SFLOAT, texels);
+        };
+        const auto shadow = upload(VK_FORMAT_R32_SFLOAT, c.shadow);
+        const auto prevShadow = upload(VK_FORMAT_R32_SFLOAT, c.prevShadow);
+        const auto pos = rgba(0.0f, 0.0f, 0.0f, c.depth[0]);
+        const auto prevPos = rgba(0.0f, 0.0f, 0.0f, c.prevDepth[0]);
+        const auto normal = rgba(0.0f, 1.0f, 0.0f, 0.0f);
+        const auto motion = upload(VK_FORMAT_R32G32_SFLOAT, std::vector<float>(c.depth.size() * 2u, 0.0f));
+        auto out = cynsm::vk::VkImageResource::create(host->ctx(), c.kSize, c.kSize, VK_FORMAT_R32_SFLOAT,
+                                                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        REQUIRE(out.ok());
+
+        cynsm::vk::VkNsmSessionCreateInfo sci{};
+        sci.config.preset = cynsm::Preset::Tiny;
+        sci.config.temporal = c.config;
+        sci.inferMode = VkInferMode::InlineFp16;
+        auto sess = VkNsmSession::create(host->ctx(), sci);
+        REQUIRE(sess.ok());
+        light.unitsPerMeter = unitsPerMeter;
+        REQUIRE(sess.value().updateLightDesc(light).ok());
+        cynsm::vk::VkTemporalInputs in{};
+        in.width = c.kSize;
+        in.height = c.kSize;
+        in.currShadowView = shadow.fullView();
+        in.prevShadowView = prevShadow.fullView();
+        in.currPosDepthView = pos.fullView();
+        in.prevPosDepthView = prevPos.fullView();
+        in.currNormalView = normal.fullView();
+        in.prevNormalView = normal.fullView();
+        in.motionVectorsView = motion.fullView();
+        in.outShadowView = out.value().fullView();
+        cynsm::Status st = cynsm::Status::success();
+        REQUIRE(host->submitAndWait([&](VkCommandBuffer cmd) {
+            out.value().recordTransition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+            st = sess.value().recordTemporal(cmd, in);
+        }).ok());
+        REQUIRE(st.ok());
+        auto vis = cynsm::vk_test::downloadImageR32F(*host, out.value(), VK_IMAGE_LAYOUT_GENERAL);
+        REQUIRE(vis.ok());
+        CHECK(compareImages(vis.value(), std::vector<float>(c.depth.size(), c.expected())).maxAbs < 1e-6f);
+    }
     CHECK(host->validationErrorCount() == 0u);
 }
