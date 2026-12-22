@@ -289,16 +289,24 @@ struct VkNsmSession::Impl {
     cynnl::vk::VkNetwork network;
     cynnl::vk::DescriptorArena arena;
 
-    // The light as the host last gave it, and one region of lightBuf per frame slot. recordEvaluate
-    // copies the light into the region of the current slot, which no frame in flight reads.
+    // The GPU reads a light when it runs, not when recordEvaluate is called: every light recorded in a
+    // frame gets a region of its own, in blocks that belong to the slot of the frame.
     static constexpr VkDeviceSize kLightStride = 512u; // aligned for every device (the limit is <= 256)
+    static constexpr uint32_t kLightsPerBlock = 16u;
+    // A host that never calls beginFrame changes slot after this many lights, like the DescriptorArena
+    static constexpr uint32_t kLightsPerImplicitFrame = 64u;
     static_assert(sizeof(LightDesc) <= kLightStride, "a region holds one LightDesc");
-    LightDesc light{};
+    struct LightSlot {
+        std::vector<cynnl::vk::GpuBuffer> blocks;
+        uint32_t used = 0u; // regions taken since beginFrame
+    };
+    LightDesc light{};         // as the host last gave it
     bool hasLight = false;
-    bool lightWritten = false; // the region of the current slot holds `light`
+    bool lightWritten = false; // `lightRegion` holds `light`
+    cynnl::vk::BufferSlice lightRegion{};
+    std::vector<LightSlot> lightSlots;
     uint32_t lightSlot = 0u;
-    uint32_t lightSlots = 1u;
-    cynnl::vk::GpuBuffer lightBuf;
+    bool explicitFrames = false;
     cynnl::vk::GpuBuffer normBuf;
     cynnl::vk::InlineEvalDescBuffer evalDescMaster;
     cynnl::vk::InlineEvalDescBuffer evalDescEma;
@@ -342,17 +350,36 @@ struct VkNsmSession::Impl {
         return Status::success();
     }
 
-    // Region the pass being recorded reads its light from.
+    Status addLightBlock(LightSlot& slot) {
+        auto block = cynnl::vk::GpuBuffer::create(
+            ctx, kLightStride * kLightsPerBlock, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (!block.ok()) return block.status();
+        slot.blocks.push_back(std::move(block.value()));
+        return Status::success();
+    }
+
+    // Region the pass being recorded reads its light from: a new one if the light changed.
     Result<cynnl::vk::BufferSlice> recordLight() {
         if (!hasLight) {
             return Status::error(StatusCode::InvalidArgument, "recordEvaluate: no light, call updateLightDesc first");
         }
-        const VkDeviceSize offset = kLightStride * lightSlot;
-        if (!lightWritten) {
-            if (auto st = lightBuf.uploadHost(&light, sizeof(LightDesc), offset); !st.ok()) return st;
-            lightWritten = true;
+        if (lightWritten) return lightRegion;
+        if (!explicitFrames && lightSlots[lightSlot].used >= kLightsPerImplicitFrame) {
+            lightSlot = (lightSlot + 1u) % static_cast<uint32_t>(lightSlots.size());
+            lightSlots[lightSlot].used = 0u;
         }
-        return lightBuf.slice(offset, sizeof(LightDesc));
+        LightSlot& slot = lightSlots[lightSlot];
+        const uint32_t block = slot.used / kLightsPerBlock;
+        if (block == slot.blocks.size()) {
+            if (auto st = addLightBlock(slot); !st.ok()) return st;
+        }
+        const VkDeviceSize offset = kLightStride * (slot.used % kLightsPerBlock);
+        if (auto st = slot.blocks[block].uploadHost(&light, sizeof(LightDesc), offset); !st.ok()) return st;
+        ++slot.used;
+        lightRegion = slot.blocks[block].slice(offset, sizeof(LightDesc));
+        lightWritten = true;
+        return lightRegion;
     }
 
     // Makes the batch buffers, for maxWidth x maxHeight, unless they exist.
@@ -460,10 +487,10 @@ Result<VkNsmSession> VkNsmSession::create(const cynnl::vk::VkContext& ctx,
     const VkMemoryPropertyFlags hostMem = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     const VkBufferUsageFlags storageHostUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
-    impl->lightSlots = ad.frameSlots;
-    auto lbRes = cynnl::vk::GpuBuffer::create(ctx, Impl::kLightStride * impl->lightSlots, storageHostUsage, hostMem);
-    if (!lbRes.ok()) return lbRes.status();
-    impl->lightBuf = std::move(lbRes.value());
+    impl->lightSlots.resize(ad.frameSlots);
+    for (auto& slot : impl->lightSlots) {
+        if (auto st = impl->addLightBlock(slot); !st.ok()) return st;
+    }
 
     auto nbRes = cynnl::vk::GpuBuffer::create(ctx, sizeof(FeatureNormalization), storageHostUsage, hostMem);
     if (!nbRes.ok()) return nbRes.status();
@@ -567,7 +594,9 @@ void VkNsmSession::beginFrame(uint32_t frameSlot) noexcept {
     if (!impl_) return;
     impl_->arena.beginFrame(frameSlot);
     impl_->network.beginFrame(frameSlot);
-    impl_->lightSlot = frameSlot % impl_->lightSlots;
+    impl_->explicitFrames = true;
+    impl_->lightSlot = frameSlot % static_cast<uint32_t>(impl_->lightSlots.size());
+    impl_->lightSlots[impl_->lightSlot].used = 0u;
     impl_->lightWritten = false;
 }
 
@@ -814,6 +843,8 @@ Status VkNsmSession::recordEvaluate(VkCommandBuffer cmd, const VkEvaluateInputs&
 
     // Batch path (GpuCoopMat / GpuFp16 via VkNetwork::recordInfer)
     if (auto st = impl_->ensureBatchBuffers(); !st.ok()) return st;
+    // An earlier pass, of another light or of the frame before, may still read these buffers.
+    impl_->ctx.barrierComputeToCompute(cmd);
     const uint32_t nPix = in.width * in.height;
     const uint32_t outDim = impl_->network.outputDim();
     {

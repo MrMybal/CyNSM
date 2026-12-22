@@ -161,8 +161,8 @@ public:
                                        const VkNsmSessionCreateInfo& info);
 
     // Starts recording a frame. The host has waited for the frame it last recorded with this slot
-    // (frame index % maxFramesInFlight). Required as soon as a frame is recorded while another one is
-    // still on the GPU: each slot has its own copy of the light.
+    // (frame index % maxFramesInFlight): what the session keeps for that frame, its lights among others,
+    // is reused. A host that never calls it must not have more than 64 lights per slot in flight.
     void beginFrame(uint32_t frameSlot) noexcept;
 
     // Synchronous weight & normalization upload from a CpuNetwork / CynsmModel.
@@ -178,7 +178,8 @@ public:
                                const cynnl::vk::StagingRange& staging);
 
     // Gives the light / CSM cascades the next recordEvaluate calls use, until the next call: a light
-    // that does not change is given once. Frames already recorded keep theirs (see beginFrame).
+    // that does not change is given once. Passes already recorded keep theirs, so one session can
+    // evaluate several lights in a frame: updateLightDesc(A), recordEvaluate, updateLightDesc(B), ...
     Status updateLightDesc(const LightDesc& light);
 
     // Records the 5-level Shadow Map Pyramid build (L0 init + L1..L4 2x2 min/mean/m2/max reductions).

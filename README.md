@@ -191,9 +191,11 @@ info.maxWidth = 2560;
 info.maxHeight = 1440;
 auto session = cynsm::vk::VkNsmSession::create(vkCtx, info).value();
 
-// 3. Record non-blocking upload, 5-level pyramid build, and 1-pass neural shadow reconstruction
-session.updateLightDesc(lightDesc);
+// 3. Record non-blocking upload (once), then for each frame: 5-level pyramid build and 1-pass
+//    neural shadow reconstruction
 session.recordUploadFromCpu(cmd, model.network, model.normalization, stagingRange);
+session.beginFrame(frameIndex % info.maxFramesInFlight);
+session.updateLightDesc(lightDesc);
 session.recordBuildPyramid(cmd, shadowMapArrayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                            pyramidImage, lightDesc.cascadeCount);
 session.recordEvaluate(cmd, evalInputs);
@@ -201,6 +203,7 @@ session.recordEvaluate(cmd, evalInputs);
 
 ### Describing the Light (`LightDesc`, mirrored by `CynsmLightDesc`)
 
+- **Frames and lights**: `recordEvaluate` reads the light given last. A light that does not change is given once; passes already recorded keep theirs, so one session evaluates several lights in a frame (`updateLightDesc(A)`, `recordEvaluate`, `updateLightDesc(B)`, `recordEvaluate`). `beginFrame(slot)` tells the session that the frame last recorded with this slot is over on the GPU.
 - **Units**: every distance (light, cascades, G-buffer positions and depths) is in the units of the host, `unitsPerMeter` says how many make a meter (`1` by default, `100` for centimeters). The network works in meters, so the shadows are the same in every unit.
 
 ---

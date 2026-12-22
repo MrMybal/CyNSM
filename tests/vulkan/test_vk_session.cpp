@@ -115,17 +115,16 @@ std::vector<std::vector<float>> recordTogether(const cynnl::vk::HeadlessHost& ho
     }
     cynsm::Status st = cynsm::Status::success();
     REQUIRE(host.submitAndWait([&](VkCommandBuffer cmd) {
+        for (const auto& img : images) img.recordTransition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
         for (size_t i = 0; i < passes.size() && st.ok(); ++i) {
             if (passes[i].frameSlot >= 0) sess.beginFrame(static_cast<uint32_t>(passes[i].frameSlot));
             if (passes[i].light != nullptr) st = sess.updateLightDesc(*passes[i].light);
             if (!st.ok()) return;
-            images[i].recordTransition(cmd, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
             auto in = cynsm::vk_test::evaluateInputs(g);
             in.outputShadowView = images[i].fullView();
             in.overrideBackend = &backend;
             in.overrideInferMode = &mode;
             st = sess.recordEvaluate(cmd, in);
-            host.ctx().barrierComputeToCompute(cmd); // the batch passes share their buffers
         }
     }).ok());
     REQUIRE(st.ok());
@@ -222,6 +221,71 @@ TEST_CASE("B2: a frame in flight keeps the light it was recorded with") {
     CHECK(host->validationErrorCount() == 0u);
 }
 
+
+TEST_CASE("B3: each pass of a frame reads the light given before it") {
+    auto host = makeHost();
+    const auto frame = renderSmallFrame();
+    auto gpu = cynsm::vk_test::uploadRenderedFrame(*host, frame);
+    REQUIRE(gpu.ok());
+    const cynsm::LightDesc sun = frame.light;
+    cynsm::LightDesc below = sun;
+    below.directionToLight = -sun.directionToLight;
+
+    for (bool callsBeginFrame : {true, false}) {
+        CAPTURE(callsBeginFrame);
+        auto sess = makeNeuralSession(*host, frame, VkInferMode::InlineFp16);
+        REQUIRE(cynsm::vk_test::buildPyramid(*host, sess, gpu.value()).ok());
+        const int slot = callsBeginFrame ? 0 : -1;
+        for (const Path& p : {Path{Backend::HardShadowMap, VkInferMode::Auto}, Path{Backend::Neural, VkInferMode::InlineFp16},
+                              Path{Backend::Neural, VkInferMode::BatchFp16}}) {
+            CAPTURE(std::string(cynsm::backendName(p.backend)));
+            CAPTURE(std::string(cynsm::vk::vkInferModeName(p.mode)));
+            if (callsBeginFrame) sess.beginFrame(0u);
+            const auto refSun = evaluateWith(*host, sess, gpu.value(), sun, p.backend, p.mode);
+            const auto refBelow = evaluateWith(*host, sess, gpu.value(), below, p.backend, p.mode);
+
+            const auto two = recordTogether(*host, sess, gpu.value(), p.backend, p.mode, {
+                {slot, &sun}, {-1, &below}, {-1, &sun}, {-1, nullptr}});
+            CHECK(compareImages(two[0], refSun).maxAbs == 0.0f);
+            CHECK(compareImages(two[1], refBelow).maxAbs == 0.0f);
+            CHECK(compareImages(two[2], refSun).maxAbs == 0.0f);
+            CHECK(compareImages(two[3], refSun).maxAbs == 0.0f);
+
+            // More lights than the session has made room for
+            std::vector<RecordedPass> passes{{slot, &sun}};
+            while (passes.size() < 40u) passes.push_back({-1, passes.size() % 3u == 0u ? &sun : &below});
+            const auto many = recordTogether(*host, sess, gpu.value(), p.backend, p.mode, passes);
+            uint32_t wrong = 0u;
+            for (size_t i = 0; i < passes.size(); ++i) {
+                wrong += compareImages(many[i], passes[i].light == &sun ? refSun : refBelow).maxAbs != 0.0f;
+            }
+            CHECK(wrong == 0u);
+        }
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}
+
+TEST_CASE("B3: lights that change forever do not take more memory") {
+    auto host = makeHost();
+    const auto frame = renderSmallFrame();
+    auto gpu = cynsm::vk_test::uploadRenderedFrame(*host, frame);
+    REQUIRE(gpu.ok());
+    for (bool callsBeginFrame : {true, false}) {
+        CAPTURE(callsBeginFrame);
+        auto sess = makeNeuralSession(*host, frame, VkInferMode::InlineFp16);
+        REQUIRE(cynsm::vk_test::buildPyramid(*host, sess, gpu.value()).ok());
+        auto runFrames = [&](uint32_t frames) {
+            for (uint32_t f = 0u; f < frames; ++f) {
+                std::vector<RecordedPass> passes(20u, RecordedPass{-1, &frame.light});
+                if (callsBeginFrame) passes[0].frameSlot = static_cast<int>(f % 3u);
+                (void)recordTogether(*host, sess, gpu.value(), Backend::HardShadowMap, VkInferMode::Auto, passes);
+            }
+            return host->ctx().deviceMemoryStats().allocatedBytes;
+        };
+        const uint64_t warm = runFrames(12u);
+        CHECK(runFrames(24u) == warm);
+    }
+}
 
 TEST_CASE("O1: the buffers of the batch path exist only when it runs") {
     auto host = makeHost();
