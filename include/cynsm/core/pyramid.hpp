@@ -38,6 +38,8 @@ struct TexelRect {
 
 // Multi-scale Shadow Map pyramid (L0..L4) stored in cynnl::Vector (tracks host allocator).
 // Bit-identical to sm_pyramid_init.slang + sm_pyramid_down.slang.
+// Every size is supported: a texel holds the min, max and means of all it covers. Even sizes at every
+// level (multiples of 16) are the fastest.
 class CpuShadowPyramid {
 public:
     CpuShadowPyramid() = default;

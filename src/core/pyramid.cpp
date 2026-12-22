@@ -5,6 +5,7 @@
 #include "cynnl/core/thread_pool.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace cynsm {
@@ -21,6 +22,44 @@ void texelRange(float lo, float hi, uint32_t size, int32_t& first, int32_t& last
     }
     first = std::clamp(first, 0, static_cast<int32_t>(size) - 1);
     last = std::clamp(last, 0, static_cast<int32_t>(size) - 1);
+}
+
+// Texels of an axis of `size` texels under texel i of the next level, with the part each one takes in it.
+// An even axis gives pairs. The 2c + 1 texels of an odd one are shared between c: each covers 2 + 1/c of
+// them, so three, two of which it shares with its neighbours.
+struct Footprint {
+    uint32_t first = 0u;
+    std::array<float, 3> weight{};
+};
+
+Footprint footprint(uint32_t i, uint32_t size) noexcept {
+    if (size == 1u) return {0u, {1.0f, 0.0f, 0.0f}};
+    if (size % 2u == 0u) return {2u * i, {0.5f, 0.5f, 0.0f}};
+    const uint32_t c = size / 2u;
+    const float inv = 1.0f / static_cast<float>(size);
+    return {2u * i, {static_cast<float>(c - i) * inv, static_cast<float>(c) * inv, static_cast<float>(i + 1u) * inv}};
+}
+
+// Level texel (x, y) under which an axis of `prev` is odd: weighted mean, min and max of what it covers.
+PyramidTexel reduceOdd(const Vector<PyramidTexel>& prev, uint32_t prevW, uint32_t prevH, uint32_t x, uint32_t y) noexcept {
+    const Footprint fx = footprint(x, prevW);
+    const Footprint fy = footprint(y, prevH);
+    PyramidTexel out{1.0f, 0.0f, 0.0f, 0.0f};
+    for (uint32_t j = 0u; j < 3u; ++j) {
+        for (uint32_t i = 0u; i < 3u; ++i) {
+            const float w = fx.weight[i] * fy.weight[j];
+            if (w <= 0.0f) continue;
+            const PyramidTexel& t = prev[static_cast<size_t>(fy.first + j) * prevW + fx.first + i];
+            out.zMin = std::min(out.zMin, t.zMin);
+            out.zMean += w * t.zMean;
+            out.zMeanSq += w * t.zMeanSq;
+            out.zMax = std::max(out.zMax, t.zMax);
+        }
+    }
+    // The weights add up to 1 within rounding: a flat area stays exactly flat, without variance
+    out.zMean = std::clamp(out.zMean, out.zMin, out.zMax);
+    out.zMeanSq = std::clamp(out.zMeanSq, out.zMin * out.zMin, out.zMax * out.zMax);
+    return out;
 }
 
 } // namespace
@@ -59,6 +98,7 @@ Status CpuShadowPyramid::build(std::span<const float> depthMap, uint32_t width, 
         heights_[lvl] = curH;
         levels_[lvl].resize(static_cast<size_t>(curW) * curH);
 
+        const bool odd = (prevW > 1u && prevW % 2u != 0u) || (prevH > 1u && prevH % 2u != 0u);
         const auto& prev = levels_[lvl - 1u];
         auto& curr = levels_[lvl];
         cynnl::parallelFor(curH, [&](uint32_t yBegin, uint32_t yEnd, uint32_t) {
@@ -66,6 +106,10 @@ Status CpuShadowPyramid::build(std::span<const float> depthMap, uint32_t width, 
                 const uint32_t sy0 = std::min(y * 2u, prevH - 1u);
                 const uint32_t sy1 = std::min(y * 2u + 1u, prevH - 1u);
                 for (uint32_t x = 0u; x < curW; ++x) {
+                    if (odd) {
+                        curr[static_cast<size_t>(y) * curW + x] = reduceOdd(prev, prevW, prevH, x, y);
+                        continue;
+                    }
                     const uint32_t sx0 = std::min(x * 2u, prevW - 1u);
                     const uint32_t sx1 = std::min(x * 2u + 1u, prevW - 1u);
                     const PyramidTexel& t00 = prev[static_cast<size_t>(sy0) * prevW + sx0];

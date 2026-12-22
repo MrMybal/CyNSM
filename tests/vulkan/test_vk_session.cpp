@@ -444,3 +444,29 @@ TEST_CASE("B4: the shadows of a scene are the same in an atlas on the GPU") {
     }
     CHECK(host->validationErrorCount() == 0u);
 }
+
+TEST_CASE("B5: the GPU builds the pyramid of the CPU, odd sizes included") {
+    auto host = makeHost();
+    for (uint32_t res : {128u, 129u, 183u}) {
+        CAPTURE(res);
+        // Holes of every depth in the map, its last row and column included
+        auto frame = cynsm::test::renderWholeMap(res);
+        for (size_t i = 0; i < frame.shadowMaps[0].size(); ++i) {
+            if (i % 7u == 3u || i % res == res - 1u) frame.shadowMaps[0][i] = static_cast<float>(i % 97u) / 97.0f;
+        }
+        REQUIRE(frame.pyramids[0].build(frame.shadowMaps[0], res, res).ok());
+        auto gpu = cynsm::vk_test::uploadRenderedFrame(*host, frame);
+        REQUIRE(gpu.ok());
+        auto sess = makeNeuralSession(*host, frame, VkInferMode::InlineFp16);
+        REQUIRE(cynsm::vk_test::buildPyramid(*host, sess, gpu.value()).ok());
+        for (uint32_t mip = 0u; mip < cynsm::kPyramidLevels; ++mip) {
+            CAPTURE(mip);
+            auto texels = cynsm::vk_test::downloadPyramidLevel(*host, gpu.value(), mip);
+            REQUIRE(texels.ok());
+            const auto level = frame.pyramids[0].levelData(mip);
+            const std::span<const float> ref(&level[0].zMin, level.size() * 4u);
+            CHECK(compareImages(texels.value(), ref).maxAbs < 1e-6f);
+        }
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}

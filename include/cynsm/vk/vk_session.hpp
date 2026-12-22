@@ -182,7 +182,7 @@ public:
     // evaluate several lights in a frame: updateLightDesc(A), recordEvaluate, updateLightDesc(B), ...
     Status updateLightDesc(const LightDesc& light);
 
-    // Records the 5-level Shadow Map Pyramid build (L0 init + L1..L4 2x2 min/mean/m2/max reductions).
+    // Records the 5-level Shadow Map Pyramid build (L0 init + L1..L4 min/mean/m2/max reductions).
     // Transitions pyramidImage from UNDEFINED/GENERAL to SHADER_READ_ONLY_OPTIMAL on exit.
     Status recordBuildPyramid(VkCommandBuffer cmd,
                               VkImageView shadowMapArrayView,

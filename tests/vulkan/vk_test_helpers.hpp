@@ -156,7 +156,7 @@ inline Result<GpuFrameResources> uploadRenderedFrame(const cynnl::vk::HeadlessHo
 
     auto rPyr = cynsm::vk::VkImageResource::create(
         host.ctx(), g.smWidth, g.smHeight, VK_FORMAT_R32G32B32A32_SFLOAT,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         cynsm::kPyramidLevels, g.cascadeCount, /*forceArrayView=*/true);
     if (!rPyr.ok()) return rPyr.status();
     g.pyramidArray = std::move(rPyr.value());
@@ -193,6 +193,31 @@ inline Status buildPyramid(const cynnl::vk::HeadlessHost& host,
                                      g.pyramidArray, g.cascadeCount);
     });
     return submitted.ok() ? st : submitted;
+}
+
+// Texels (zMin, zMean, zMeanSq, zMax) of a level of cascade 0, after buildPyramid.
+inline Result<std::vector<float>> downloadPyramidLevel(const cynnl::vk::HeadlessHost& host,
+                                                       const GpuFrameResources& g, uint32_t mip) {
+    const uint32_t w = std::max(1u, g.smWidth >> mip), h = std::max(1u, g.smHeight >> mip);
+    std::vector<float> out(static_cast<size_t>(w) * h * 4u);
+    const VkDeviceSize byteSize = out.size() * sizeof(float);
+    auto stage = cynnl::vk::GpuBuffer::create(
+        host.ctx(), byteSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (!stage.ok()) return stage.status();
+    auto st = host.submitAndWait([&](VkCommandBuffer cmd) {
+        g.pyramidArray.recordTransition(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0u, 1u};
+        region.imageExtent = {w, h, 1u};
+        host.ctx().table().vkCmdCopyImageToBuffer(cmd, g.pyramidArray.image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                                  stage.value().handle(), 1u, &region);
+        g.pyramidArray.recordTransition(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        host.ctx().barrierToHost(cmd);
+    });
+    if (!st.ok()) return st;
+    if (auto dst = stage.value().downloadHost(out.data(), byteSize); !dst.ok()) return dst;
+    return out;
 }
 
 // Evaluates one frame with the light the session holds and reads the visibility back.

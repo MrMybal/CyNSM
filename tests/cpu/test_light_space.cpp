@@ -169,3 +169,33 @@ TEST_CASE("B4: the shadows of a scene are the same in an atlas") {
         }
     }
 }
+
+TEST_CASE("B5: a blocker is seen at every pyramid level, whatever the size of the map") {
+    const std::pair<uint32_t, uint32_t> sizes[] = {{33u, 33u}, {47u, 31u}, {64u, 41u}, {17u, 48u}, {5u, 3u}, {1u, 9u}};
+    for (const auto& [w, h] : sizes) {
+        CAPTURE(w);
+        CAPTURE(h);
+        uint32_t missed = 0u, wrongMean = 0u;
+        cynsm::CpuShadowPyramid pyr;
+        for (uint32_t blocker = 0u; blocker < w * h; ++blocker) {
+            std::vector<float> sm(static_cast<size_t>(w) * h, 1.0f);
+            sm[blocker] = 0.0f;
+            REQUIRE(pyr.build(sm, w, h).ok());
+            const float u = (static_cast<float>(blocker % w) + 0.5f) / static_cast<float>(w);
+            const float v = (static_cast<float>(blocker / w) + 0.5f) / static_cast<float>(h);
+            for (uint32_t lvl = 1u; lvl < pyr.levelCount(); ++lvl) {
+                // The texel over the blocker must have seen it, and no level loses or invents any of it.
+                const auto x = static_cast<int32_t>(u * static_cast<float>(pyr.width(lvl)));
+                const auto y = static_cast<int32_t>(v * static_cast<float>(pyr.height(lvl)));
+                const auto t = pyr.fetchClamped(lvl, x, y);
+                missed += !(t.zMin == 0.0f && t.zMean < 1.0f);
+                double mean = 0.0;
+                for (const auto& texel : pyr.levelData(lvl)) mean += texel.zMean;
+                mean /= static_cast<double>(pyr.width(lvl)) * pyr.height(lvl);
+                wrongMean += std::abs(mean - (1.0 - 1.0 / (static_cast<double>(w) * h))) > 1e-5;
+            }
+        }
+        CHECK(missed == 0u);
+        CHECK(wrongMean == 0u);
+    }
+}
