@@ -38,7 +38,7 @@ public struct CynsmCascadeDesc {
     public float zFar;
     public uint width;
     public uint height;
-    public float uvMinX;
+    public float uvMinX; // rect of the cascade in its shadow map: no filter reads outside of it
     public float uvMinY;
     public float uvScaleX;
     public float uvScaleY;
@@ -84,6 +84,7 @@ public struct CynsmShadowProjection {
     public float lightAngularRadius;
     public uint cascadeIndex;
     public bool inside;
+    public float4 mapRect; // rect of the cascade in its shadow map (min u, min v, max u, max v)
 };
 
 public struct CynsmCascadeSelection {
@@ -132,6 +133,9 @@ public CynsmShadowProjection cynsmProjectToCascade(CynsmLightDesc light, uint ca
     uint idx = min(cascadeIdx, max(light.cascadeCount, 1u) - 1u);
     CynsmCascadeDesc c = light.cascades[idx];
     proj.cascadeIndex = idx;
+    float2 mapMin = float2(c.uvMinX, c.uvMinY);
+    float2 mapMax = mapMin + float2(c.uvScaleX, c.uvScaleY); // a negative scale flips the axis
+    proj.mapRect = float4(min(mapMin, mapMax), max(mapMin, mapMax));
     float toMeters = cynsmMetersPerUnit(light);
     proj.depthRange = c.depthRange * toMeters;
     proj.u = 0.0;
@@ -231,17 +235,43 @@ public uint cynsmMipDim(uint baseDim, uint mip) {
     return max(1u, baseDim >> mip);
 }
 
+// Texels [x, y] of an axis inside [lo, hi]; the one at its center when it holds none. The margin
+// absorbs the rounding of lo * size.
+int2 cynsmTexelRange(float lo, float hi, uint size) {
+    int first = int(ceil(lo * float(size) - 0.01));
+    int last = int(floor(hi * float(size) + 0.01)) - 1;
+    if (last < first) {
+        first = int(floor(0.5 * (lo + hi) * float(size)));
+        last = first;
+    }
+    return clamp(int2(first, last), 0, int(size) - 1);
+}
+
+// Texels of a mip a filter may read for the cascade of `mapRect`: (x0, y0, x1, y1), both ends included.
+public int4 cynsmTexelRect(float4 mapRect, uint baseW, uint baseH, uint mip) {
+    int2 xs = cynsmTexelRange(mapRect.x, mapRect.z, cynsmMipDim(baseW, mip));
+    int2 ys = cynsmTexelRange(mapRect.y, mapRect.w, cynsmMipDim(baseH, mip));
+    return int4(xs.x, ys.x, xs.y, ys.y);
+}
+
+public float4 cynsmFetchPyramid(Texture2DArray<float4> pyr, uint cascade, uint mip, int4 texels, int x, int y) {
+    int2 c = clamp(int2(x, y), texels.xy, texels.zw);
+    return pyr.Load(int4(c, int(cascade), int(mip)));
+}
+
 public float4 cynsmFetchPyramid(Texture2DArray<float4> pyr, uint cascade, uint mip,
                                 uint baseW, uint baseH, int x, int y) {
-    int w = int(cynsmMipDim(baseW, mip));
-    int h = int(cynsmMipDim(baseH, mip));
-    int cx = clamp(x, 0, w - 1);
-    int cy = clamp(y, 0, h - 1);
-    return pyr.Load(int4(cx, cy, int(cascade), int(mip)));
+    return cynsmFetchPyramid(pyr, cascade, mip, cynsmTexelRect(float4(0.0, 0.0, 1.0, 1.0), baseW, baseH, mip), x, y);
 }
 
 public float4 cynsmSamplePyramidBilinear(Texture2DArray<float4> pyr, uint cascade, uint mip,
                                          uint baseW, uint baseH, float u, float v) {
+    return cynsmSamplePyramidBilinear(pyr, cascade, mip, baseW, baseH, u, v, float4(0.0, 0.0, 1.0, 1.0));
+}
+
+public float4 cynsmSamplePyramidBilinear(Texture2DArray<float4> pyr, uint cascade, uint mip,
+                                         uint baseW, uint baseH, float u, float v, float4 mapRect) {
+    int4 texels = cynsmTexelRect(mapRect, baseW, baseH, mip);
     uint mw = cynsmMipDim(baseW, mip);
     uint mh = cynsmMipDim(baseH, mip);
     float fx = clamp(u, 0.0, 1.0) * float(mw) - 0.5;
@@ -251,10 +281,10 @@ public float4 cynsmSamplePyramidBilinear(Texture2DArray<float4> pyr, uint cascad
     float tx = fx - float(x0);
     float ty = fy - float(y0);
 
-    float4 t00 = cynsmFetchPyramid(pyr, cascade, mip, baseW, baseH, x0, y0);
-    float4 t10 = cynsmFetchPyramid(pyr, cascade, mip, baseW, baseH, x0 + 1, y0);
-    float4 t01 = cynsmFetchPyramid(pyr, cascade, mip, baseW, baseH, x0, y0 + 1);
-    float4 t11 = cynsmFetchPyramid(pyr, cascade, mip, baseW, baseH, x0 + 1, y0 + 1);
+    float4 t00 = cynsmFetchPyramid(pyr, cascade, mip, texels, x0, y0);
+    float4 t10 = cynsmFetchPyramid(pyr, cascade, mip, texels, x0 + 1, y0);
+    float4 t01 = cynsmFetchPyramid(pyr, cascade, mip, texels, x0, y0 + 1);
+    float4 t11 = cynsmFetchPyramid(pyr, cascade, mip, texels, x0 + 1, y0 + 1);
 
     float4 top = lerp(t00, t10, tx);
     float4 bot = lerp(t01, t11, tx);
@@ -262,12 +292,12 @@ public float4 cynsmSamplePyramidBilinear(Texture2DArray<float4> pyr, uint cascad
 }
 
 // Deterministic L0 soft-comparison tap (1 cache-friendly fetch per tap, matches features.cpp)
-float cynsmSampleL0SoftVis(Texture2DArray<float4> pyr, uint cascade, uint baseW, uint baseH,
+float cynsmSampleL0SoftVis(Texture2DArray<float4> pyr, uint cascade, uint baseW, uint baseH, int4 texels,
                            float su, float sv, float receiverDepth, float depthRange,
                            float fineScale, float slopeBiasMeters) {
     int sx = int(floor(clamp(su, 0.0, 1.0) * float(baseW)));
     int sy = int(floor(clamp(sv, 0.0, 1.0) * float(baseH)));
-    float zSm = cynsmFetchPyramid(pyr, cascade, 0u, baseW, baseH, sx, sy).x;
+    float zSm = cynsmFetchPyramid(pyr, cascade, 0u, texels, sx, sy).x;
     return 1.0 - cynsmSmoothstep01(0.0, 0.65 * fineScale, (receiverDepth - zSm) * depthRange - slopeBiasMeters);
 }
 
@@ -287,6 +317,8 @@ public void cynsmExtractFeatures(
     float h0 = float(baseH);
     float u = clamp(proj.u, 0.0, 1.0);
     float v = clamp(proj.v, 0.0, 1.0);
+
+    int4 texels0 = cynsmTexelRect(proj.mapRect, baseW, baseH, 0u);
 
     float texX = u * w0 - 0.5;
     float texY = v * h0 - 0.5;
@@ -314,7 +346,7 @@ public void cynsmExtractFeatures(
     uint tapIdx = 0u;
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
-            float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, baseW, baseH, ix + dx, iy + dy).x;
+            float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, texels0, ix + dx, iy + dy).x;
             float deltaMeters = (proj.receiverDepth - zSm) * depthRange;
             features[tapIdx++] = cynsmCompressSignedDelta(deltaMeters, fineScale);
 
@@ -340,7 +372,7 @@ public void cynsmExtractFeatures(
     float blockerWeightAcc = localBlockerWeightSum;
 
     for (uint lvl = 1u; lvl <= 3u; ++lvl) {
-        float4 s = cynsmSamplePyramidBilinear(pyr, proj.cascadeIndex, lvl, baseW, baseH, u, v);
+        float4 s = cynsmSamplePyramidBilinear(pyr, proj.cascadeIndex, lvl, baseW, baseH, u, v, proj.mapRect);
         float dMinMeters = (proj.receiverDepth - s.x) * depthRange;
         float dMeanMeters = (proj.receiverDepth - s.y) * depthRange;
         float var = max(s.z - s.y * s.y, 0.0);
@@ -364,7 +396,7 @@ public void cynsmExtractFeatures(
     }
 
     if (blockerWeightAcc <= 1e-4) {
-        float4 s4 = cynsmSamplePyramidBilinear(pyr, proj.cascadeIndex, 4u, baseW, baseH, u, v);
+        float4 s4 = cynsmSamplePyramidBilinear(pyr, proj.cascadeIndex, 4u, baseW, baseH, u, v, proj.mapRect);
         float dMin4 = (proj.receiverDepth - s4.x) * depthRange;
         if (dMin4 > slopeBiasMeters) {
             blockerDistAcc += 0.85 * dMin4;
@@ -386,22 +418,22 @@ public void cynsmExtractFeatures(
     float diag = 0.70710678;
 
     float outerVis = 0.125 * (
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u + rOuter * invW0, v, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u - rOuter * invW0, v, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u, v + rOuter * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u, v - rOuter * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u + rOuter * diag * invW0, v + rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u - rOuter * diag * invW0, v + rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u + rOuter * diag * invW0, v - rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u - rOuter * diag * invW0, v - rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters)
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u + rOuter * invW0, v, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u - rOuter * invW0, v, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u, v + rOuter * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u, v - rOuter * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u + rOuter * diag * invW0, v + rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u - rOuter * diag * invW0, v + rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u + rOuter * diag * invW0, v - rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u - rOuter * diag * invW0, v - rOuter * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters)
     );
 
     float innerVis = 0.2 * (
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u, v, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u + rInner * diag * invW0, v + rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u - rInner * diag * invW0, v + rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u + rInner * diag * invW0, v - rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
-        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, u - rInner * diag * invW0, v - rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters)
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u, v, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u + rInner * diag * invW0, v + rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u - rInner * diag * invW0, v + rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u + rInner * diag * invW0, v - rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters) +
+        cynsmSampleL0SoftVis(pyr, proj.cascadeIndex, baseW, baseH, texels0, u - rInner * diag * invW0, v - rInner * diag * invH0, proj.receiverDepth, depthRange, fineScale, slopeBiasMeters)
     );
 
     features[30] = clamp(0.5 * (innerVis + outerVis), 0.0, 1.0);
@@ -453,7 +485,8 @@ public float cynsmEvalHardSm(CynsmShadowProjection proj, Texture2DArray<float4> 
     if (ndotl <= 0.0) return 0.0;
     int tx = int(floor(proj.u * float(baseW)));
     int ty = int(floor(proj.v * float(baseH)));
-    float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, baseW, baseH, tx, ty).x;
+    int4 texels = cynsmTexelRect(proj.mapRect, baseW, baseH, 0u);
+    float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, texels, tx, ty).x;
     float bias = cynsmAnalyticalBias(proj, ndotl);
     return (proj.receiverDepth - bias <= zSm) ? 1.0 : 0.0;
 }
@@ -467,6 +500,7 @@ public float cynsmEvalPcf16(CynsmShadowProjection proj, Texture2DArray<float4> p
     float invH = 1.0 / float(baseH);
     float bias = cynsmAnalyticalBias(proj, ndotl);
     float phi = cynsmInterleavedGradientNoise(px, py) * 6.28318530717958648;
+    int4 texels = cynsmTexelRect(proj.mapRect, baseW, baseH, 0u);
     float lit = 0.0;
     [ForceUnroll]
     for (uint i = 0u; i < 16u; ++i) {
@@ -475,7 +509,7 @@ public float cynsmEvalPcf16(CynsmShadowProjection proj, Texture2DArray<float4> p
         float sv = clamp(proj.v + off.y * radiusTexels * invH, 0.0, 1.0);
         int tx = int(floor(su * float(baseW)));
         int ty = int(floor(sv * float(baseH)));
-        float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, baseW, baseH, tx, ty).x;
+        float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, texels, tx, ty).x;
         lit += (proj.receiverDepth - bias <= zSm) ? 1.0 : 0.0;
     }
     return lit * (1.0 / 16.0);
@@ -492,6 +526,7 @@ public float cynsmEvalAnalyticalPcss(CynsmShadowProjection proj, Texture2DArray<
     float tanAlpha = tan(clamp(proj.lightAngularRadius, 0.0, 0.5));
     float searchRadius = clamp((4.0 * tanAlpha) / max(proj.texelWorldSize, 1e-4), 2.0, 16.0);
 
+    int4 texels = cynsmTexelRect(proj.mapRect, baseW, baseH, 0u);
     float blockerSum = 0.0;
     uint blockerCount = 0u;
     [ForceUnroll]
@@ -501,7 +536,7 @@ public float cynsmEvalAnalyticalPcss(CynsmShadowProjection proj, Texture2DArray<
         float sv = clamp(proj.v + off.y * searchRadius * invH, 0.0, 1.0);
         int tx = int(floor(su * float(baseW)));
         int ty = int(floor(sv * float(baseH)));
-        float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, baseW, baseH, tx, ty).x;
+        float zSm = cynsmFetchPyramid(pyr, proj.cascadeIndex, 0u, texels, tx, ty).x;
         if (zSm < proj.receiverDepth - bias) {
             blockerSum += zSm;
             blockerCount++;

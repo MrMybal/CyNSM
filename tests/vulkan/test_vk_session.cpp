@@ -425,3 +425,22 @@ TEST_CASE("A1: the temporal pass on the GPU keeps the same history in every unit
     }
     CHECK(host->validationErrorCount() == 0u);
 }
+
+TEST_CASE("B4: the shadows of a scene are the same in an atlas on the GPU") {
+    auto host = makeHost();
+    const cynsm::RenderedFrame frames[] = {
+        cynsm::test::renderWholeMap(), renderSmallFrame(128u, cynsm::LightType::DirectionalCsm, 4u),
+        renderSmallFrame(128u, cynsm::LightType::SpotPerspective)};
+    for (const auto& frame : frames) {
+        const auto ref = evaluateEveryPath(*host, frame);
+        const auto out = evaluateEveryPath(*host, cynsm::test::inAtlas(frame));
+        for (size_t i = 0; i < std::size(kPaths); ++i) {
+            if (ref[i].empty()) continue;
+            CAPTURE(&frame - frames);
+            CAPTURE(std::string(cynsm::backendName(kPaths[i].backend)));
+            CAPTURE(std::string(cynsm::vk::vkInferModeName(kPaths[i].mode)));
+            CHECK(compareImages(out[i], ref[i]).mae < 1e-4);
+        }
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}

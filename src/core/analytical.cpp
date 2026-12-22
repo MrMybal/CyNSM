@@ -47,7 +47,7 @@ float evaluateHardShadowMap(const ShadowProjection& proj,
     }
     const int32_t x = static_cast<int32_t>(std::floor(proj.u * static_cast<float>(pyramid.width(0u))));
     const int32_t y = static_cast<int32_t>(std::floor(proj.v * static_cast<float>(pyramid.height(0u))));
-    const float zSm = pyramid.fetchClamped(0u, x, y).zMin;
+    const float zSm = pyramid.fetchClamped(0u, x, y, pyramid.texelRect(0u, proj.mapRect)).zMin;
     const float bias = computeAnalyticalBias(proj, ndotl);
     return (proj.receiverDepth - bias <= zSm) ? 1.0f : 0.0f;
 }
@@ -69,6 +69,7 @@ float evaluatePcf16(const ShadowProjection& proj,
     const float bias = computeAnalyticalBias(proj, ndotl);
     const float phi = interleavedGradientNoise(pixelX, pixelY) * kTwoPi;
 
+    const TexelRect texels = pyramid.texelRect(0u, proj.mapRect);
     float lit = 0.0f;
     constexpr uint32_t kTaps = 16u;
     for (uint32_t i = 0u; i < kTaps; ++i) {
@@ -77,7 +78,7 @@ float evaluatePcf16(const ShadowProjection& proj,
         const float sv = std::clamp(proj.v + off.y * filterRadiusTexels * invH, 0.0f, 1.0f);
         const int32_t tx = static_cast<int32_t>(std::floor(su * static_cast<float>(pyramid.width(0u))));
         const int32_t ty = static_cast<int32_t>(std::floor(sv * static_cast<float>(pyramid.height(0u))));
-        const float zSm = pyramid.fetchClamped(0u, tx, ty).zMin;
+        const float zSm = pyramid.fetchClamped(0u, tx, ty, texels).zMin;
         lit += (proj.receiverDepth - bias <= zSm) ? 1.0f : 0.0f;
     }
     return lit * (1.0f / static_cast<float>(kTaps));
@@ -104,6 +105,7 @@ float evaluateAnalyticalPcss(const ShadowProjection& proj,
 
     // Phase 1: 16-tap blocker search (search radius scales with light angular radius)
     const float searchRadiusTex = std::clamp((4.0f * tanAlpha) / std::max(proj.texelWorldSize, 1e-4f), 2.0f, 16.0f);
+    const TexelRect texels = pyramid.texelRect(0u, proj.mapRect);
     float blockerDepthSum = 0.0f;
     uint32_t blockerCount = 0u;
 
@@ -114,7 +116,7 @@ float evaluateAnalyticalPcss(const ShadowProjection& proj,
         const float sv = std::clamp(proj.v + off.y * searchRadiusTex * invH, 0.0f, 1.0f);
         const int32_t tx = static_cast<int32_t>(std::floor(su * w));
         const int32_t ty = static_cast<int32_t>(std::floor(sv * h));
-        const float zSm = pyramid.fetchClamped(0u, tx, ty).zMin;
+        const float zSm = pyramid.fetchClamped(0u, tx, ty, texels).zMin;
         if (zSm < proj.receiverDepth - bias) {
             blockerDepthSum += zSm;
             ++blockerCount;

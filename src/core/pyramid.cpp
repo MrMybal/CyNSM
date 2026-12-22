@@ -9,6 +9,22 @@
 
 namespace cynsm {
 
+namespace {
+
+// Texels [first, last] of an axis inside [lo, hi]. The margin absorbs the rounding of lo * size.
+void texelRange(float lo, float hi, uint32_t size, int32_t& first, int32_t& last) noexcept {
+    const float s = static_cast<float>(size);
+    first = static_cast<int32_t>(std::ceil(lo * s - 0.01f));
+    last = static_cast<int32_t>(std::floor(hi * s + 0.01f)) - 1;
+    if (last < first) {
+        first = last = static_cast<int32_t>(std::floor(0.5f * (lo + hi) * s));
+    }
+    first = std::clamp(first, 0, static_cast<int32_t>(size) - 1);
+    last = std::clamp(last, 0, static_cast<int32_t>(size) - 1);
+}
+
+} // namespace
+
 Status CpuShadowPyramid::build(std::span<const float> depthMap, uint32_t width, uint32_t height) {
     if (width == 0u || height == 0u) {
         return Status::error(StatusCode::InvalidArgument, "CpuShadowPyramid::build: width and height must be > 0");
@@ -78,17 +94,32 @@ std::span<const PyramidTexel> CpuShadowPyramid::levelData(uint32_t level) const 
     return levels_[level];
 }
 
-PyramidTexel CpuShadowPyramid::fetchClamped(uint32_t level, int32_t x, int32_t y) const noexcept {
+TexelRect CpuShadowPyramid::texelRect(uint32_t level, const UvRect& rect) const noexcept {
     const uint32_t lvl = std::min(level, levelCount_ - 1u);
-    const int32_t w = static_cast<int32_t>(widths_[lvl]);
-    const int32_t h = static_cast<int32_t>(heights_[lvl]);
-    const int32_t cx = std::clamp(x, 0, w - 1);
-    const int32_t cy = std::clamp(y, 0, h - 1);
-    return levels_[lvl][static_cast<size_t>(cy) * static_cast<size_t>(w) + static_cast<size_t>(cx)];
+    TexelRect r{};
+    texelRange(rect.minU, rect.maxU, widths_[lvl], r.x0, r.x1);
+    texelRange(rect.minV, rect.maxV, heights_[lvl], r.y0, r.y1);
+    return r;
+}
+
+PyramidTexel CpuShadowPyramid::fetchClamped(uint32_t level, int32_t x, int32_t y) const noexcept {
+    return fetchClamped(level, x, y, texelRect(level, UvRect{}));
+}
+
+PyramidTexel CpuShadowPyramid::fetchClamped(uint32_t level, int32_t x, int32_t y, const TexelRect& rect) const noexcept {
+    const uint32_t lvl = std::min(level, levelCount_ - 1u);
+    const int32_t cx = std::clamp(x, rect.x0, rect.x1);
+    const int32_t cy = std::clamp(y, rect.y0, rect.y1);
+    return levels_[lvl][static_cast<size_t>(cy) * widths_[lvl] + static_cast<size_t>(cx)];
 }
 
 PyramidTexel CpuShadowPyramid::sampleBilinear(uint32_t level, float u, float v) const noexcept {
+    return sampleBilinear(level, u, v, UvRect{});
+}
+
+PyramidTexel CpuShadowPyramid::sampleBilinear(uint32_t level, float u, float v, const UvRect& rect) const noexcept {
     const uint32_t lvl = std::min(level, levelCount_ - 1u);
+    const TexelRect texels = texelRect(lvl, rect);
     const float w = static_cast<float>(widths_[lvl]);
     const float h = static_cast<float>(heights_[lvl]);
     const float fx = std::clamp(u, 0.0f, 1.0f) * w - 0.5f;
@@ -98,10 +129,10 @@ PyramidTexel CpuShadowPyramid::sampleBilinear(uint32_t level, float u, float v) 
     const float tx = fx - static_cast<float>(x0);
     const float ty = fy - static_cast<float>(y0);
 
-    const PyramidTexel t00 = fetchClamped(lvl, x0, y0);
-    const PyramidTexel t10 = fetchClamped(lvl, x0 + 1, y0);
-    const PyramidTexel t01 = fetchClamped(lvl, x0, y0 + 1);
-    const PyramidTexel t11 = fetchClamped(lvl, x0 + 1, y0 + 1);
+    const PyramidTexel t00 = fetchClamped(lvl, x0, y0, texels);
+    const PyramidTexel t10 = fetchClamped(lvl, x0 + 1, y0, texels);
+    const PyramidTexel t01 = fetchClamped(lvl, x0, y0 + 1, texels);
+    const PyramidTexel t11 = fetchClamped(lvl, x0 + 1, y0 + 1, texels);
 
     auto bilerp = [tx, ty](float a, float b, float c, float d) noexcept {
         const float top = a + (b - a) * tx;

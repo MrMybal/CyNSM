@@ -4,6 +4,7 @@
 #pragma once
 
 #include "cynsm/core/config.hpp"
+#include "cynsm/core/pyramid.hpp"
 
 #include <cstdint>
 
@@ -21,6 +22,7 @@ struct ShadowProjection {
     float lightAngularRadius = 0.035f;
     uint32_t cascadeIndex = 0u;
     bool inside = false;
+    UvRect mapRect{};             // Rect of the cascade in its shadow map: nothing is read outside
 };
 
 struct CascadeSelection {

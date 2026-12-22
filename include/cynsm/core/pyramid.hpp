@@ -20,6 +20,22 @@ struct PyramidTexel {
 };
 static_assert(sizeof(PyramidTexel) == 16, "PyramidTexel must be 16 bytes (RGBA32F)");
 
+// Part of a shadow map in UV: the tile of a cascade in an atlas, or the whole map.
+struct UvRect {
+    float minU = 0.0f;
+    float minV = 0.0f;
+    float maxU = 1.0f;
+    float maxV = 1.0f;
+};
+
+// Texels of a pyramid level a filter may read, both ends included.
+struct TexelRect {
+    int32_t x0 = 0;
+    int32_t y0 = 0;
+    int32_t x1 = 0;
+    int32_t y1 = 0;
+};
+
 // Multi-scale Shadow Map pyramid (L0..L4) stored in cynnl::Vector (tracks host allocator).
 // Bit-identical to sm_pyramid_init.slang + sm_pyramid_down.slang.
 class CpuShadowPyramid {
@@ -41,6 +57,13 @@ public:
 
     // Bilinearly samples level `level` at normalized UV (u, v) in [0, 1]^2 (clamped to edge).
     [[nodiscard]] PyramidTexel sampleBilinear(uint32_t level, float u, float v) const noexcept;
+
+    // Texels of `level` inside `rect`; the one at its center when it holds none.
+    [[nodiscard]] TexelRect texelRect(uint32_t level, const UvRect& rect) const noexcept;
+
+    // The same reads, clamped to `rect` instead of the whole level.
+    [[nodiscard]] PyramidTexel fetchClamped(uint32_t level, int32_t x, int32_t y, const TexelRect& rect) const noexcept;
+    [[nodiscard]] PyramidTexel sampleBilinear(uint32_t level, float u, float v, const UvRect& rect) const noexcept;
 
 private:
     uint32_t levelCount_ = 0u;

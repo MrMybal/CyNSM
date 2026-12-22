@@ -5,10 +5,14 @@
 
 #include <doctest/doctest.h>
 
+#include "cynsm/core/analytical.hpp"
 #include "cynsm/core/cpu_session.hpp"
+#include "cynsm/core/features.hpp"
+#include "cynsm/core/projection.hpp"
 #include "../frame_variants.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -92,5 +96,76 @@ TEST_CASE("A1: the temporal pass keeps the same history in every unit") {
         cynsm::CpuNsmSession::applyTemporalStabilization(gbuf, c.shadow, history, c.config, out, unitsPerMeter);
         CHECK(*std::min_element(out.begin(), out.end()) == doctest::Approx(c.expected()));
         CHECK(*std::max_element(out.begin(), out.end()) == doctest::Approx(c.expected()));
+    }
+}
+
+TEST_CASE("B4: a cascade never reads the tiles around its own in an atlas") {
+    // A lit tile among tiles full of the nearest depth: whatever the pixel, it gets the shadows of the
+    // same map alone in its texture.
+    constexpr uint32_t kTile = 32u, kTiles = 3u, kAtlas = kTile * kTiles;
+    std::vector<float> alone(kTile * kTile, 0.9f), atlas(kAtlas * kAtlas, 0.0f);
+    for (uint32_t y = 0u; y < kTile; ++y) {
+        for (uint32_t x = 0u; x < kTile; ++x) atlas[(kTile + y) * kAtlas + kTile + x] = alone[y * kTile + x];
+    }
+    cynsm::CpuShadowPyramid pyrAlone, pyrAtlas;
+    REQUIRE(pyrAlone.build(alone, kTile, kTile).ok());
+    REQUIRE(pyrAtlas.build(atlas, kAtlas, kAtlas).ok());
+
+    cynsm::LightDesc light{};
+    light.lightAngularRadius = 0.2f; // wide filters
+    auto& cd = light.cascades[0];    // identity: x and y in [-1, 1], z is the depth
+    cd.texelWorldSize = 0.05f;
+    cd.depthRange = 40.0f;
+    cynsm::LightDesc lightAtlas = light;
+    lightAtlas.cascades[0].uvMinX = lightAtlas.cascades[0].uvMinY = 1.0f / 3.0f;
+    lightAtlas.cascades[0].uvScaleX = lightAtlas.cascades[0].uvScaleY = 1.0f / 3.0f;
+    cynsm::LightDesc lightFlipped = lightAtlas; // a host whose V axis goes the other way
+    lightFlipped.cascades[0].uvMinY = 2.0f / 3.0f;
+    lightFlipped.cascades[0].uvScaleY = -1.0f / 3.0f;
+
+    uint32_t wrong[4] = {};
+    for (const auto& tiled : {lightAtlas, lightFlipped}) {
+        for (uint32_t iy = 0u; iy <= 64u; ++iy) {
+            for (uint32_t ix = 0u; ix <= 64u; ++ix) {
+                for (float depth : {0.85f, 0.95f}) { // lit, then in the shadow of the whole tile
+                    const cynsm::Vec3 pos{float(ix) / 32.0f - 1.0f, float(iy) / 32.0f - 1.0f, depth};
+                    const auto a = cynsm::projectToCascade(light, 0u, pos);
+                    const auto b = cynsm::projectToCascade(tiled, 0u, pos);
+                    REQUIRE(a.inside);
+                    REQUIRE(b.inside);
+                    std::array<float, cynsm::kFeatureDim> fa{}, fb{};
+                    cynsm::extractShadowFeatures(a, pyrAlone, 0.9f, 5.0f, fa);
+                    cynsm::extractShadowFeatures(b, pyrAtlas, 0.9f, 5.0f, fb);
+                    for (uint32_t k = 0u; k < cynsm::kFeatureDim; ++k) {
+                        if (k == 9u || k == 10u) continue; // offset in the texel: mirrored or rounded at .5
+                        if (std::abs(fa[k] - fb[k]) > 1e-3f) { ++wrong[0]; break; }
+                    }
+                    wrong[1] += cynsm::evaluateHardShadowMap(a, pyrAlone, 0.9f) != cynsm::evaluateHardShadowMap(b, pyrAtlas, 0.9f);
+                    wrong[2] += cynsm::evaluatePcf16(a, pyrAlone, 0.9f, ix, iy, 8.0f) !=
+                                cynsm::evaluatePcf16(b, pyrAtlas, 0.9f, ix, iy, 8.0f);
+                    wrong[3] += cynsm::evaluateAnalyticalPcss(a, pyrAlone, 0.9f, ix, iy) !=
+                                cynsm::evaluateAnalyticalPcss(b, pyrAtlas, 0.9f, ix, iy);
+                }
+            }
+        }
+    }
+    CHECK(wrong[0] == 0u); // features of the network
+    CHECK(wrong[1] == 0u); // hard shadow map
+    CHECK(wrong[2] == 0u); // PCF
+    CHECK(wrong[3] == 0u); // PCSS
+}
+
+TEST_CASE("B4: the shadows of a scene are the same in an atlas") {
+    const auto sess = makeSession();
+    const cynsm::RenderedFrame frames[] = {
+        cynsm::test::renderWholeMap(), cynsm::test::renderSmallFrame(128u, cynsm::LightType::DirectionalCsm, 4u),
+        cynsm::test::renderSmallFrame(128u, cynsm::LightType::SpotPerspective)};
+    for (const auto& frame : frames) {
+        const auto atlas = cynsm::test::inAtlas(frame);
+        for (Backend b : kBackends) {
+            CAPTURE(&frame - frames);
+            CAPTURE(std::string(cynsm::backendName(b)));
+            CHECK(meanAbsDiff(evaluate(sess, atlas, b), evaluate(sess, frame, b)) < 1e-4);
+        }
     }
 }

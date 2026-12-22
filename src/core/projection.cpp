@@ -33,6 +33,9 @@ ShadowProjection projectToCascade(const LightDesc& light,
     proj.cascadeIndex = idx;
     const float toMeters = metersPerUnit(light);
     proj.depthRange = c.depthRange * toMeters;
+    // A negative scale flips the axis
+    proj.mapRect = {std::min(c.uvMinX, c.uvMinX + c.uvScaleX), std::min(c.uvMinY, c.uvMinY + c.uvScaleY),
+                    std::max(c.uvMinX, c.uvMinX + c.uvScaleX), std::max(c.uvMinY, c.uvMinY + c.uvScaleY)};
 
     const Vec4 clip = c.worldToLightClip.mulPoint(worldPos);
     if (clip.w <= 1e-6f || !std::isfinite(clip.w)) {

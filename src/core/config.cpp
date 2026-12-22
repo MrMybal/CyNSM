@@ -133,6 +133,9 @@ Status validateLightDesc(const LightDesc& light) {
             !(c.texelWorldSize > 0.0f && std::isfinite(c.texelWorldSize))) {
             return Status::error(StatusCode::InvalidArgument, "Cascade depthRange and texelWorldSize must be > 0");
         }
+        if (!std::isfinite(c.uvMinX) || !std::isfinite(c.uvMinY) || !std::isfinite(c.uvScaleX) || !std::isfinite(c.uvScaleY)) {
+            return Status::error(StatusCode::InvalidArgument, "Cascade atlas rect must be finite");
+        }
         if (light.type == LightType::SpotPerspective && !(c.zNear > 0.0f && c.zFar > c.zNear)) {
             return Status::error(StatusCode::InvalidArgument, "SpotPerspective cascade requires 0 < zNear < zFar");
         }

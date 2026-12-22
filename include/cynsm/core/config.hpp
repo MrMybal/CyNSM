@@ -23,7 +23,9 @@ struct CascadeDesc {
     float zFar = 50.0f;          // Light frustum far plane
     uint32_t width = 512u;       // Shadow map resolution X
     uint32_t height = 512u;      // Shadow map resolution Y
-    float uvMinX = 0.0f;         // Sub-rect in atlas (0..1); default full texture
+    // Sub-rect in atlas (0..1); default full texture. No filter reads outside of it. Align tiles to 16
+    // texels: a texel of the coarsest pyramid level covers 16 x 16 of them, and mixes tiles otherwise.
+    float uvMinX = 0.0f;
     float uvMinY = 0.0f;
     float uvScaleX = 1.0f;
     float uvScaleY = 1.0f;

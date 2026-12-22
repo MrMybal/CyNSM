@@ -42,6 +42,65 @@ inline RenderedFrame inUnits(RenderedFrame frame, float unitsPerMeter) {
     return frame;
 }
 
+// Pixels all over one shadow map, its borders included: one half lit, the other half in the shadow of the
+// whole map. ShadowTestScene keeps what it renders away from the borders.
+inline RenderedFrame renderWholeMap(uint32_t shadowMapRes = 128u) {
+    RenderedFrame f{};
+    f.width = 130u;
+    f.height = 65u;
+    f.light.directionToLight = {0.0f, 0.0f, -1.0f};
+    f.light.lightAngularRadius = 0.2f; // wide filters
+    CascadeDesc& c = f.light.cascades[0]; // identity: x and y of the world in [-1, 1], z is the depth
+    c.texelWorldSize = 0.05f;
+    c.depthRange = 40.0f;
+    c.width = shadowMapRes;
+    c.height = shadowMapRes;
+    f.shadowMaps.resize(1u);
+    f.shadowMaps[0].resize(static_cast<size_t>(shadowMapRes) * shadowMapRes, 0.9f);
+    f.pyramids.resize(1u);
+    (void)f.pyramids[0].build(f.shadowMaps[0], shadowMapRes, shadowMapRes);
+    for (uint32_t y = 0u; y < f.height; ++y) {
+        for (uint32_t x = 0u; x < f.width; ++x) {
+            f.worldPos.push_back({static_cast<float>(x % 65u) / 32.0f - 1.0f, static_cast<float>(y) / 32.0f - 1.0f,
+                                  x < 65u ? 0.85f : 0.95f});
+            f.worldNormal.push_back(normalize({0.3f, 0.2f, -1.0f}));
+            f.linearDepth.push_back(5.0f);
+            f.motionVectors.push_back({});
+        }
+    }
+    return f;
+}
+
+// The frame of a host that keeps its shadow maps in the tiles of a 2 x 2 atlas. A tile without a cascade
+// is full of the nearest depth: read by mistake, it is a shadow.
+inline RenderedFrame inAtlas(RenderedFrame frame) {
+    const uint32_t w = frame.light.cascades[0].width, h = frame.light.cascades[0].height;
+    Vector<float> atlas(static_cast<size_t>(2u * w) * (2u * h), 0.0f);
+    for (uint32_t c = 0u; c < frame.light.cascadeCount; ++c) {
+        const uint32_t tile = 3u - c; // cascade 0 is not in the corner where a wrong offset goes unnoticed
+        const uint32_t left = (tile % 2u) * w, top = (tile / 2u) * h;
+        for (uint32_t y = 0u; y < h; ++y) {
+            for (uint32_t x = 0u; x < w; ++x) {
+                atlas[static_cast<size_t>(top + y) * (2u * w) + left + x] = frame.shadowMaps[c][static_cast<size_t>(y) * w + x];
+            }
+        }
+        auto& cd = frame.light.cascades[c];
+        cd.width = 2u * w;
+        cd.height = 2u * h;
+        cd.uvMinX = 0.5f * static_cast<float>(tile % 2u);
+        cd.uvMinY = 0.5f * static_cast<float>(tile / 2u);
+        cd.uvScaleX = 0.5f;
+        cd.uvScaleY = 0.5f;
+    }
+    CpuShadowPyramid pyramid;
+    (void)pyramid.build(atlas, 2u * w, 2u * h);
+    for (uint32_t c = 0u; c < frame.light.cascadeCount; ++c) {
+        frame.shadowMaps[c] = atlas;
+        frame.pyramids[c] = pyramid;
+    }
+    return frame;
+}
+
 // Two frames so close to the camera (5 cm) that the temporal pass compares their depths to its floor of
 // 10 cm: 3 mm apart, the history is kept. Relative to their own depth it would be rejected.
 struct CloseUp {

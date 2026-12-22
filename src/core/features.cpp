@@ -37,6 +37,8 @@ void extractShadowFeatures(const ShadowProjection& proj,
     const float u = std::clamp(proj.u, 0.0f, 1.0f);
     const float v = std::clamp(proj.v, 0.0f, 1.0f);
 
+    const TexelRect texels0 = pyramid.texelRect(0u, proj.mapRect);
+
     const float texX = u * w0 - 0.5f;
     const float texY = v * h0 - 0.5f;
     const int32_t ix = static_cast<int32_t>(std::floor(texX + 0.5f));
@@ -64,7 +66,7 @@ void extractShadowFeatures(const ShadowProjection& proj,
     uint32_t tapIdx = 0u;
     for (int32_t dy = -1; dy <= 1; ++dy) {
         for (int32_t dx = -1; dx <= 1; ++dx) {
-            const float zSm = pyramid.fetchClamped(0u, ix + dx, iy + dy).zMin;
+            const float zSm = pyramid.fetchClamped(0u, ix + dx, iy + dy, texels0).zMin;
             const float deltaMeters = (proj.receiverDepth - zSm) * depthRange;
             outFeatures[tapIdx++] = compressSignedDelta(deltaMeters, fineScale);
 
@@ -94,7 +96,7 @@ void extractShadowFeatures(const ShadowProjection& proj,
     float blockerWeightAcc = localBlockerWeightSum;
 
     for (uint32_t lvl = 1u; lvl <= 3u; ++lvl) {
-        const PyramidTexel s = pyramid.sampleBilinear(lvl, u, v);
+        const PyramidTexel s = pyramid.sampleBilinear(lvl, u, v, proj.mapRect);
         const float dMinMeters = (proj.receiverDepth - s.zMin) * depthRange;
         const float dMeanMeters = (proj.receiverDepth - s.zMean) * depthRange;
         const float var = std::max(s.zMeanSq - s.zMean * s.zMean, 0.0f);
@@ -119,7 +121,7 @@ void extractShadowFeatures(const ShadowProjection& proj,
 
     // Also inspect L4 (16x16) min blocker when closer levels saw no blocker (wide penumbra tail)
     if (blockerWeightAcc <= 1e-4f) {
-        const PyramidTexel s4 = pyramid.sampleBilinear(4u, u, v);
+        const PyramidTexel s4 = pyramid.sampleBilinear(4u, u, v, proj.mapRect);
         const float dMin4 = (proj.receiverDepth - s4.zMin) * depthRange;
         if (dMin4 > slopeBiasMeters) {
             blockerDistAcc += 0.85f * dMin4;
@@ -142,7 +144,7 @@ void extractShadowFeatures(const ShadowProjection& proj,
     auto sampleL0Vis = [&](float su, float sv) noexcept -> float {
         const int32_t sx = static_cast<int32_t>(std::floor(std::clamp(su, 0.0f, 1.0f) * w0));
         const int32_t sy = static_cast<int32_t>(std::floor(std::clamp(sv, 0.0f, 1.0f) * h0));
-        const float zSm = pyramid.fetchClamped(0u, sx, sy).zMin;
+        const float zSm = pyramid.fetchClamped(0u, sx, sy, texels0).zMin;
         const float dM = (proj.receiverDepth - zSm) * depthRange;
         return 1.0f - smoothstep01(0.0f, 0.65f * fineScale, dM - slopeBiasMeters);
     };
