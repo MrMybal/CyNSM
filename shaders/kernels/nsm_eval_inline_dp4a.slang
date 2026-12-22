@@ -50,7 +50,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 worldNormal = cynsmSafeNormalize(gWorldNormal.Load(int3(int(tid.x), int(tid.y), 0)).xyz);
     float3 toLight = cynsmDirectionToLight(light, worldPos);
     float ndotl = dot(worldNormal, toLight);
-    if (ndotl <= 0.0) {
+    if (ndotl <= 0.0 || !cynsmInsideSpotCone(light, worldPos)) {
         gShadowOut[tid.xy] = 0.0;
         return;
     }

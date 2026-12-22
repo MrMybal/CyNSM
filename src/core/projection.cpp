@@ -24,6 +24,17 @@ Vec3 computeDirectionToLight(const LightDesc& light, const Vec3& worldPos) noexc
     return normalize(light.worldPosition - worldPos);
 }
 
+bool insideSpotCone(const LightDesc& light, const Vec3& worldPos) noexcept {
+    if (light.type != LightType::SpotPerspective || light.spotOuterCos <= 0.0f) {
+        return true;
+    }
+    // The last row of a perspective matrix is its forward axis, up to a scale
+    const auto& m = light.cascades[0].worldToLightClip.m;
+    const Vec3 axis{m[12], m[13], m[14]};
+    const Vec3 toPoint = worldPos - light.worldPosition;
+    return dot(axis, toPoint) >= light.spotOuterCos * length(axis) * length(toPoint);
+}
+
 ShadowProjection projectToCascade(const LightDesc& light,
                                   uint32_t cascadeIdx,
                                   const Vec3& worldPos) noexcept {

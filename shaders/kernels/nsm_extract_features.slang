@@ -8,7 +8,7 @@ import cynsm;
 [[vk::binding(0, 0)]] StructuredBuffer<CynsmLightDesc> gLight;
 [[vk::binding(1, 0)]] StructuredBuffer<CynsmFeatureNorm> gNorm;
 [[vk::binding(2, 0)]] RWStructuredBuffer<float> gFeaturesOut;
-[[vk::binding(3, 0)]] RWStructuredBuffer<float2> gAuxOut; // x: 1=valid, 0=sky(vis=1), -1=backface(vis=0); y: adaptiveVis
+[[vk::binding(3, 0)]] RWStructuredBuffer<float2> gAuxOut; // x: 1=valid, 0=sky(vis=1), -1=backface or out of the cone(vis=0); y: adaptiveVis
 [[vk::binding(4, 0)]] Texture2D<float4> gWorldPosDepth;
 [[vk::binding(5, 0)]] Texture2D<float4> gWorldNormal;
 [[vk::binding(6, 0)]] Texture2DArray<float4> gPyramid;
@@ -44,7 +44,7 @@ void main(uint3 tid : SV_DispatchThreadID) {
     float3 worldNormal = cynsmSafeNormalize(gWorldNormal.Load(int3(int(tid.x), int(tid.y), 0)).xyz);
     float3 toLight = cynsmDirectionToLight(light, worldPos);
     float ndotl = dot(worldNormal, toLight);
-    if (ndotl <= 0.0) {
+    if (ndotl <= 0.0 || !cynsmInsideSpotCone(light, worldPos)) {
         gAuxOut[idx] = float2(-1.0, 0.0);
         [ForceUnroll]
         for (uint k = 0u; k < 32u; ++k) gFeaturesOut[baseOff + k] = 0.0;

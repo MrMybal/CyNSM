@@ -121,6 +121,9 @@ Status validateLightDesc(const LightDesc& light) {
     if (!(light.cascadeBlendFraction >= 0.0f && light.cascadeBlendFraction <= 0.5f)) {
         return Status::error(StatusCode::InvalidArgument, "LightDesc::cascadeBlendFraction must be in [0, 0.5]");
     }
+    if (light.type == LightType::SpotPerspective && !(light.spotOuterCos >= -1.0f && light.spotOuterCos < 1.0f)) {
+        return Status::error(StatusCode::InvalidArgument, "LightDesc::spotOuterCos must be in [-1, 1)");
+    }
     if (!(light.unitsPerMeter > 0.0f && std::isfinite(light.unitsPerMeter))) {
         return Status::error(StatusCode::InvalidArgument, "LightDesc::unitsPerMeter must be finite and > 0");
     }

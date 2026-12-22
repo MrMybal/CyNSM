@@ -230,3 +230,21 @@ TEST_CASE("B6: past the last cascade a pixel is lit, unless it faces away from t
         CHECK(wrong == 0u);
     }
 }
+
+TEST_CASE("B7: a spot light lights nothing out of its cone") {
+    const auto sess = makeSession();
+    const cynsm::test::SpotCone c;
+    REQUIRE(c.outCount > 500u);
+    REQUIRE(c.outOfCone.size() - c.outCount > 500u);
+    for (Backend b : kBackends) {
+        CAPTURE(std::string(cynsm::backendName(b)));
+        CHECK(c.countWrong(evaluate(sess, c.frame, b), evaluate(sess, c.withoutCone, b)) == 0u);
+    }
+
+    cynsm::LightDesc light = c.frame.light;
+    for (float bad : {1.0f, -1.5f, std::numeric_limits<float>::quiet_NaN()}) {
+        light.spotOuterCos = bad;
+        CHECK_FALSE(cynsm::validateLightDesc(light).ok());
+    }
+    CHECK(cynsm::LightDesc{}.spotOuterCos == 0.0f); // no cone unless the host asks for one
+}

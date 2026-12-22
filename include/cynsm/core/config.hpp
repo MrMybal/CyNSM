@@ -42,7 +42,8 @@ struct LightDesc {
     Vec3 directionToLight{0.4f, 0.8f, 0.45f}; // Unit vector from surface toward light (Directional)
     float cascadeBlendFraction = 0.12f;// Smooth transition band at cascade boundaries (0..0.35)
     Vec3 worldPosition{0.0f, 10.0f, 0.0f};    // Light world position (SpotPerspective)
-    float spotOuterCos = 0.5f;         // Cosine of outer cone half-angle (SpotPerspective)
+    float spotOuterCos = 0.0f;         // Cosine of outer cone half-angle (SpotPerspective): dark outside.
+                                       // 0 = no cone, the light fills the frustum of its shadow map
     std::array<CascadeDesc, kMaxCascades> cascades{};
     // Units of the host's world in one meter: 1 = meters, 100 = centimeters. Every distance the host
     // gives is in its own units: this light and its cascades, the positions and depths of the G-buffer.

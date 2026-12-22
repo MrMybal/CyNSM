@@ -61,4 +61,7 @@ struct CascadeLookup {
 // Computes unit direction from surface `worldPos` toward the light.
 [[nodiscard]] Vec3 computeDirectionToLight(const LightDesc& light, const Vec3& worldPos) noexcept;
 
+// False out of the cone of a spot light (LightDesc::spotOuterCos), whose axis is the one of its shadow map.
+[[nodiscard]] bool insideSpotCone(const LightDesc& light, const Vec3& worldPos) noexcept;
+
 } // namespace cynsm

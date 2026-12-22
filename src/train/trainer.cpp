@@ -277,7 +277,8 @@ Result<TrainResult> trainModel(
                             continue;
                         }
                         const Vec3 toL = computeDirectionToLight(validationFrame->light, validationFrame->worldPos[i]);
-                        if (dot(normalize(validationFrame->worldNormal[i]), toL) <= 0.0f) {
+                        if (dot(normalize(validationFrame->worldNormal[i]), toL) <= 0.0f ||
+                            !insideSpotCone(validationFrame->light, validationFrame->worldPos[i])) {
                             valPred[i] = 0.0f;
                             continue;
                         }

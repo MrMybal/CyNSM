@@ -92,7 +92,7 @@ Status CpuNsmSession::extractFrameFeatures(const GBufferView& gbuf,
             const float linDepth = gbuf.linearDepth[idx];
             auto featSpan = std::span<float, kFeatureDim>(outFeatures.data() + static_cast<size_t>(idx) * kFeatureDim,
                                                           kFeatureDim);
-            if (!(linDepth > 0.0f && std::isfinite(linDepth))) {
+            if (!(linDepth > 0.0f && std::isfinite(linDepth)) || !insideSpotCone(light, gbuf.worldPos[idx])) {
                 std::fill(featSpan.begin(), featSpan.end(), 0.0f);
                 outValidMask[idx] = 0u;
                 outAdaptiveVis[idx] = 1.0f;
@@ -260,14 +260,14 @@ Status CpuNsmSession::evaluate(const GBufferView& gbuf,
         }
 
         for (size_t i = 0; i < nPix; ++i) {
-            // As on the GPU: the sky is lit, then what faces away from the light is dark, in a cascade or not
+            // As on the GPU: the sky is lit, then what the light cannot reach is dark, in a cascade or not
             if (!(gbuf.linearDepth[i] > 0.0f && std::isfinite(gbuf.linearDepth[i]))) {
                 rawShadow[i] = 1.0f;
                 continue;
             }
             const Vec3 norm = normalize(gbuf.worldNormal[i]);
             const Vec3 toLight = computeDirectionToLight(light, gbuf.worldPos[i]);
-            if (dot(norm, toLight) <= 0.0f) {
+            if (dot(norm, toLight) <= 0.0f || !insideSpotCone(light, gbuf.worldPos[i])) {
                 rawShadow[i] = 0.0f;
                 continue;
             }
@@ -296,7 +296,7 @@ Status CpuNsmSession::evaluate(const GBufferView& gbuf,
                     const Vec3 norm = normalize(gbuf.worldNormal[idx]);
                     const Vec3 toLight = computeDirectionToLight(light, pos);
                     const float ndotl = dot(norm, toLight);
-                    if (ndotl <= 0.0f) {
+                    if (ndotl <= 0.0f || !insideSpotCone(light, pos)) {
                         rawShadow[idx] = 0.0f;
                         continue;
                     }

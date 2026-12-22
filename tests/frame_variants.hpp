@@ -108,6 +108,34 @@ inline RenderedFrame renderPastLastCascade() {
     return f;
 }
 
+// A spot light whose cone, 15 degrees around its axis, is narrower than its shadow map.
+struct SpotCone {
+    RenderedFrame frame = renderSmallFrame(128u, LightType::SpotPerspective);
+    RenderedFrame withoutCone = frame;
+    std::vector<uint8_t> outOfCone; // the sky is not in it
+    size_t outCount = 0u;
+
+    SpotCone() {
+        const float outerCos = std::cos(0.2617994f);
+        const Vec3 axis = normalize(Vec3{0.0f, 0.5f, 0.0f} - frame.light.worldPosition); // where the scene aims it
+        frame.light.spotOuterCos = outerCos;
+        withoutCone.light.spotOuterCos = 0.0f;
+        for (size_t i = 0; i < frame.worldPos.size(); ++i) {
+            const bool out = frame.linearDepth[i] > 0.0f &&
+                             dot(axis, normalize(frame.worldPos[i] - frame.light.worldPosition)) < outerCos;
+            outOfCone.push_back(out ? 1u : 0u);
+            outCount += out ? 1u : 0u;
+        }
+    }
+
+    // Pixels of `visibility` that are not dark out of the cone, or not as without a cone inside of it.
+    [[nodiscard]] size_t countWrong(const std::vector<float>& visibility, const std::vector<float>& noCone) const {
+        size_t wrong = 0u;
+        for (size_t i = 0; i < visibility.size(); ++i) wrong += visibility[i] != (outOfCone[i] != 0u ? 0.0f : noCone[i]);
+        return wrong;
+    }
+};
+
 // The frame of a host that keeps its shadow maps in the tiles of a 2 x 2 atlas. A tile without a cascade
 // is full of the nearest depth: read by mistake, it is a shadow.
 inline RenderedFrame inAtlas(RenderedFrame frame) {

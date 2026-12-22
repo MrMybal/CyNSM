@@ -500,3 +500,16 @@ TEST_CASE("B6: on the GPU a pixel out of its cascade gets the shadows of the nex
     }
     CHECK(host->validationErrorCount() == 0u);
 }
+
+TEST_CASE("B7: on the GPU a spot light lights nothing out of its cone") {
+    auto host = makeHost();
+    const cynsm::test::SpotCone c;
+    const auto out = evaluateEveryPath(*host, c.frame);
+    const auto noCone = evaluateEveryPath(*host, c.withoutCone);
+    for (size_t p = 0; p < std::size(kPaths); ++p) {
+        CAPTURE(std::string(cynsm::backendName(kPaths[p].backend)));
+        CAPTURE(std::string(cynsm::vk::vkInferModeName(kPaths[p].mode)));
+        CHECK(c.countWrong(out[p], noCone[p]) == 0u);
+    }
+    CHECK(host->validationErrorCount() == 0u);
+}

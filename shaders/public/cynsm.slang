@@ -57,7 +57,7 @@ public struct CynsmLightDesc {
     public float worldPosX;
     public float worldPosY;
     public float worldPosZ;
-    public float spotOuterCos;
+    public float spotOuterCos; // cosine of the half-angle of a spot cone, dark outside; 0 = no cone
     public CynsmCascadeDesc cascades[4];
     public float unitsPerMeter; // units of the host's world in one meter (1 = meters)
 };
@@ -119,6 +119,18 @@ public float3 cynsmDirectionToLight(CynsmLightDesc light, float3 worldPos) {
         return cynsmSafeNormalize(float3(light.dirToLightX, light.dirToLightY, light.dirToLightZ));
     }
     return cynsmSafeNormalize(float3(light.worldPosX, light.worldPosY, light.worldPosZ) - worldPos);
+}
+
+// False out of the cone of a spot light (spotOuterCos), whose axis is the one of its shadow map.
+public bool cynsmInsideSpotCone(CynsmLightDesc light, float3 worldPos) {
+    if (light.type != CYNSM_LIGHT_SPOT_PERSPECTIVE || light.spotOuterCos <= 0.0) {
+        return true;
+    }
+    // The last row of a perspective matrix is its forward axis, up to a scale
+    float3 axis = float3(light.cascades[0].worldToLightClip[12], light.cascades[0].worldToLightClip[13],
+                         light.cascades[0].worldToLightClip[14]);
+    float3 toPoint = worldPos - float3(light.worldPosX, light.worldPosY, light.worldPosZ);
+    return dot(axis, toPoint) >= light.spotOuterCos * length(axis) * length(toPoint);
 }
 
 // Factor from the host's units to meters.
