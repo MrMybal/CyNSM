@@ -1,11 +1,13 @@
 # CyNSM — Cy Neural Shadow Map
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)]()
-[![Vulkan 1.3/1.4](https://img.shields.io/badge/Vulkan-1.3%2F1.4-AC162C.svg)]()
-[![Slang](https://img.shields.io/badge/Shaders-Slang-orange.svg)]()
+[Source version 0.1.0](CMakeLists.txt) · [GitHub](https://github.com/MrMybal/CyNSM) · [License](LICENSE)
 
-**CyNSM (Cy Neural Shadow Map)** is a standalone, engine-agnostic, real-time **neural shadow map reconstruction and filtering library** built on **[CyNNL 0.4.0](../CyNNL)** in **100% C++20 + Slang + Vulkan 1.3/1.4** (zero Python, zero PyTorch, zero CUDA, strict MIT clean-room license).
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)
+![Vulkan 1.3/1.4](https://img.shields.io/badge/Vulkan-1.3%2F1.4-AC162C.svg)
+![Slang](https://img.shields.io/badge/Shaders-Slang-orange.svg)
+
+**CyNSM (Cy Neural Shadow Map)** is a standalone, engine-agnostic, real-time **neural shadow map reconstruction and filtering library** built on **[CyNNL 0.4.0](https://github.com/MrMybal/CyNNL)** in **100% C++20 + Slang + Vulkan 1.3/1.4** (zero Python, zero PyTorch, zero CUDA, strict MIT clean-room license).
 
 In a single compute pass from low-resolution Cascaded Shadow Maps (`256²`–`1024²`, 1–4 cascades) or perspective Spot/Point shadow maps, CyNSM eliminates:
 1. **Staircase aliasing** (sub-texel reconstruction),
